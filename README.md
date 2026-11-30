@@ -93,8 +93,14 @@ window, as shown.
 The mod asks Herdr for the agents (`agents()`), then for each local one runs `hc get <address>
 --json`, which reports the agent's own process (`foreground`) and so its pid.
 
-- **Claude Code.** `~/.claude/sessions/<pid>.json` names the running session; its transcript is
-  `~/.claude/projects/*/<session id>.jsonl`, found once and remembered. Without that session
+- **Claude Code.** `~/.claude/sessions/<pid>.json` names the running session; when `parkedJobId`
+  is present, the mod resolves the live background job instead via
+  `~/.claude/jobs/<job id>/state.json` (`resumeSessionId` after `/clear`, else `sessionId`) and
+  the matching `kind: "bg"` session record. That record's pid must be a running Claude executable
+  whose start time is exactly `procStart`, checked with `ps`; the job's own `state` is not used, since
+  it reads `done` between turns too. Without such a process, or if the two session ids differ, the
+  entry is `n/a`. The resolved session's transcript is
+  `~/.claude/projects/*/<session id>.jsonl`, found once and remembered. Without a valid session
   file the entry is `n/a` ("no session file").
 - **Codex.** Codex keeps its rollout file (`~/.codex/sessions/.../rollout-*.jsonl`) open, so the
   mod finds the rollout through the process tree (`ps`, then `lsof`). That is exact: it works
@@ -117,12 +123,14 @@ Limits, all of which show `n/a` rather than a guess:
 
 - Terminals on another machine (`machine/t7`): their files are not here.
 - Claude without a session file (`~/.claude/sessions/<pid>.json`), as in an older Claude Code.
+- A parked Claude whose job has no matching running process (it exited or returned), or whose
+  session record lacks a `procStart` to check it by.
 - A Codex or `agy` process without an open session file (`rollout-*.jsonl` or `conversations/<uuid>.db*`/`brain/<uuid>`), such as a fresh `agy` terminal with no conversation yet, or a failed `ps` or `lsof`.
 - A Codex whose only open rollouts are sub-agents', or not fully started yet ("no main session
   file").
 - A new session that has not recorded a response yet.
 
-Claude's session file, Codex's open rollout and `agy`'s `transcript.jsonl` are implementation
+Claude's session and job files, Codex's open rollout and `agy`'s `transcript.jsonl` are implementation
 details of those tools, not documented interfaces; if one changes, the entry reads `n/a` until the mod is updated.
 
 The numbers are as of the last completed response: during a long tool run the entry shows the
@@ -131,12 +139,21 @@ context of the response before it. After `/compact` it updates with the next res
 
 ## What is read, and what is not
 
-Only the last part of each file is read, with `tail -c` (256 KiB, growing to 2 MiB only when no
+Only the last part of each transcript is read, with `tail -c` (256 KiB, growing to 2 MiB only when no
 usage record is in it), never a whole transcript. From each line only token counts, the model
 id and the record's timestamp are taken (an `agy` model comes from its `--model` argument, or else
 the `model` field of `~/.gemini/antigravity-cli/settings.json`). Of a Codex rollout, the first 4 KiB are also read, with
 `head -c` (again each round only until its first line can be read), only to see whether its
 `session_meta` names a sub-agent; the text from `base_instructions` on is not looked at.
+
+Claude's session file is read whole, for `pid`, `sessionId` and `parkedJobId`. For a parked Claude
+the mod also reads these whole: the job's `~/.claude/jobs/<job id>/state.json`, which also holds
+text about the job such as its output, for `sessionId` and `resumeSessionId` only; and every
+`~/.claude/sessions/<pid>.json`, for `pid`, `kind`, `jobId`, `sessionId` and `procStart`. If any of
+those is a background session, it runs `ps -o pid=,lstart=,comm=` for those sessions' pids only,
+and uses the start time and whether the executable's name or path says Claude; no arguments are
+read.
+
 Conversation text is not looked at, kept, logged or shown, and no reading is stored.
 
 The context reading (`meter.js`, `sources.js`) writes nothing. The agents list it is cloned from
@@ -145,7 +162,7 @@ keeps its own behavior, which does write: the sidebar width (`layout.resize`, an
 order (`setAgentOrder`), pins (`terminal.pin`), and each agent's last state change and pending pins
 in this mod's own `localStorage` (`changed`, `pins`). Everything the reading runs goes through Herdr's `exec`,
 `hc` and `readTextFile`, by absolute program path (`/usr/bin/tail`, `/usr/bin/head`,
-`/usr/bin/find`, `/bin/ps`, `/usr/sbin/lsof`: macOS locations, listed in `PROGRAMS` in `sources.js`
+`/usr/bin/find`, `/bin/ps`, `/usr/bin/env`, `/usr/sbin/lsof`: macOS locations, listed in `PROGRAMS` in `sources.js`
 for other systems), so nothing depends on the `PATH` or folder Herdr was started from.
 
 ## Refreshing

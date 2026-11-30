@@ -38,10 +38,22 @@ function head(/** @type {string} */ path, /** @type {number} */ bytes) {
 }
 
 /**
+ * What `ps -o pid=,lstart=,comm= -p <pids>` prints in the C locale and UTC for a process table
+ * of such lines: the pids asked for, or exit 1 and no output when none of them is running.
+ */
+function psOf(/** @type {string} */ procs, /** @type {string[]} */ args) {
+  assert.deepEqual(args.slice(0, -1), ["LC_ALL=C", "TZ=UTC", PROGRAMS.ps, "-o", "pid=,lstart=,comm=", "-p"]);
+  const pids = args[args.length - 1].split(",");
+  const lines = procs.split("\n").filter((line) => pids.includes(line.trim().split(" ")[0]));
+  return { code: lines.length > 0 ? 0 : 1, stdout: lines.map((line) => `${line}\n`).join(""), stderr: "" };
+}
+
+/**
  * A host with fake programs. `files` maps the path a program is asked for to a real file;
  * `calls` records every program run, so tests can check what was (not) asked.
  * @param {{ hc?: Record<string, unknown>, sessions?: Record<string, unknown>, textFiles?: Record<string, string>,
- *   files?: Record<string, string>, ps?: string, lsof?: string, lsofCode?: number, lsofStderr?: string, find?: string,
+ *   files?: Record<string, string>, ps?: string, procs?: string, lsof?: string, lsofCode?: number, lsofStderr?: string,
+ *   find?: string | ((args: string[]) => string),
  *   execFails?: (command: string, args: string[]) => Error | null }} [spec]
  */
 function fakeHost(spec = {}) {
@@ -63,8 +75,12 @@ function fakeHost(spec = {}) {
         return file ? { code: 0, stdout: head(file, Number(args[1])), stderr: "" } : { code: 1, stdout: "", stderr: "no such file" };
       }
       if (command === PROGRAMS.ps) return { code: 0, stdout: spec.ps ?? "", stderr: "" };
+      if (command === PROGRAMS.env) return psOf(spec.procs ?? "", args);
       if (command === PROGRAMS.lsof) return { code: spec.lsofCode ?? 1, stdout: spec.lsof ?? "", stderr: spec.lsofStderr ?? "" };
-      if (command === PROGRAMS.find) return { code: 0, stdout: spec.find ?? "", stderr: "" };
+      if (command === PROGRAMS.find) {
+        const stdout = typeof spec.find === "function" ? spec.find(args) : (spec.find ?? "");
+        return { code: 0, stdout, stderr: "" };
+      }
       throw new Error(`unexpected program ${command}`);
     },
     async hc(/** @type {string[]} */ args) {
@@ -570,4 +586,389 @@ test("lsof: non-zero exit with no PID records reports a classified read failure 
     assert.deepEqual(entries.get("t6"), { state: "na", reason: c.reason, kind: "agy" }, c.lsofStderr || `code ${c.lsofCode}`);
   }
   assert.equal(parseLsof("permission denied\nnot a pid\n").size, 0);
+});
+
+test("Claude parked job: follows live bg session and /clear resumeSessionId, never frozen foreground", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ctx-claude-parked-"));
+  const fgId = SESSION;
+  const firstBgId = "22222222-3333-4444-8555-666666666666";
+  const clearedBgId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const jobId = "a1b2c3d4";
+  const clearedTranscript = join(dir, `${clearedBgId}.jsonl`);
+  writeFileSync(clearedTranscript, `${JSON.stringify({
+    type: "assistant",
+    message: { model: "claude-sonnet-4-6", usage: { input_tokens: 2000, cache_creation_input_tokens: 8000, cache_read_input_tokens: 80000 } },
+  })}\n`);
+  const host = fakeHost({
+    hc: { t1: terminal(500) },
+    sessions: {
+      500: { pid: 500, kind: "interactive", sessionId: fgId, parkedJobId: jobId },
+      600: { pid: 600, kind: "bg", jobId, sessionId: clearedBgId, procStart: "Mon Nov 30 09:59:55 2026" },
+    },
+    textFiles: {
+      [`${HOME}/.claude/jobs/${jobId}/state.json`]: JSON.stringify({
+        state: "working",
+        sessionId: firstBgId,
+        resumeSessionId: clearedBgId,
+      }),
+    },
+    find: (args) => {
+      if (args[0] === `${HOME}/.claude/sessions`) return `${HOME}/.claude/sessions/500.json\n${HOME}/.claude/sessions/600.json\n`;
+      if (args[4] === `${clearedBgId}.jsonl`) return `${clearedTranscript}\n`;
+      if (args[4] === `${fgId}.jsonl`) return `${transcriptPath}\n`;
+      return "";
+    },
+    procs: "600 Mon Nov 30 09:59:55 2026 /Users/fictional/.local/bin/claude\n",
+    files: { [transcriptPath]: CLAUDE, [clearedTranscript]: clearedTranscript },
+  });
+  const entry = (await readAll(host, [claudeAgent("t1")], ctx())).get("t1");
+  assert.equal(entry?.state, "ok");
+  assert.equal(entry?.state === "ok" && entry.used, 90000);
+  assert.equal(entry?.state === "ok" && Math.round(entry.pct), 45);
+  assert.ok(!host.calls.some((c) => c.command === PROGRAMS.find && c.args[4] === `${fgId}.jsonl`), "never looks up frozen foreground transcript");
+});
+
+test("Claude parked job: tracks /clear across rounds and restores normal behavior when parkedJobId is cleared", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ctx-claude-clear-"));
+  const fgId = SESSION;
+  const bgId1 = "22222222-3333-4444-8555-666666666666";
+  const bgId2 = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+  const jobId = "1234abcd";
+  const tBg1 = join(dir, `${bgId1}.jsonl`);
+  const tBg2 = join(dir, `${bgId2}.jsonl`);
+  const makeTranscript = (/** @type {number} */ total) => `${JSON.stringify({
+    type: "assistant",
+    message: { model: "claude-sonnet-4-6", usage: { input_tokens: total, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
+  })}\n`;
+  writeFileSync(tBg1, makeTranscript(60000));
+  writeFileSync(tBg2, makeTranscript(10000));
+
+  /** @type {Record<string, unknown>} */
+  let sessions = {
+    500: { pid: 500, kind: "interactive", sessionId: fgId, parkedJobId: jobId },
+    600: { pid: 600, kind: "bg", jobId, sessionId: bgId1, procStart: "Mon Nov 30 09:59:50 2026" },
+  };
+  /** @type {Record<string, string>} */
+  let textFiles = {
+    [`${HOME}/.claude/jobs/${jobId}/state.json`]: JSON.stringify({ state: "working", sessionId: bgId1 }),
+  };
+  const host = {
+    home: HOME,
+    /** @type {{ command: string, args: string[], timeout?: number }[]} */
+    calls: [],
+    async hc() { return { code: 0, stdout: JSON.stringify(terminal(500)), stderr: "" }; },
+    async readTextFile(/** @type {string} */ path) {
+      if (path in textFiles) return textFiles[path];
+      const pid = /sessions\/(\d+)\.json$/.exec(path)?.[1];
+      return pid && sessions[pid] ? JSON.stringify(sessions[pid]) : null;
+    },
+    async exec(/** @type {string} */ command, /** @type {string[]} */ args, /** @type {{ timeout?: number }} */ options = {}) {
+      this.calls.push({ command, args, timeout: options.timeout });
+      if (command === PROGRAMS.find && args[0] === `${HOME}/.claude/sessions`) {
+        return { code: 0, stdout: Object.keys(sessions).map((p) => `${HOME}/.claude/sessions/${p}.json`).join("\n"), stderr: "" };
+      }
+      if (command === PROGRAMS.find && args[0] === `${HOME}/.claude/projects`) {
+        if (args[4] === `${bgId1}.jsonl`) return { code: 0, stdout: `${tBg1}\n`, stderr: "" };
+        if (args[4] === `${bgId2}.jsonl`) return { code: 0, stdout: `${tBg2}\n`, stderr: "" };
+        return { code: 0, stdout: `${transcriptPath}\n`, stderr: "" };
+      }
+      if (command === PROGRAMS.env) return psOf("600 Mon Nov 30 09:59:50 2026 claude", args);
+      if (command === PROGRAMS.tail) {
+        const target = args[2];
+        const map = { [tBg1]: tBg1, [tBg2]: tBg2, [transcriptPath]: CLAUDE };
+        return map[target] ? { code: 0, stdout: tail(map[target], Number(args[1])), stderr: "" } : { code: 1, stdout: "", stderr: "" };
+      }
+      throw new Error(`unexpected ${command}`);
+    },
+  };
+
+  const shared = ctx();
+  const first = (await readAll(host, [claudeAgent("t1")], shared)).get("t1");
+  assert.equal(first?.state === "ok" && first.used, 60000);
+
+  // /clear inside the bg job: state.json retains bgId1 as sessionId and updates resumeSessionId to bgId2.
+  sessions = {
+    500: { pid: 500, kind: "interactive", sessionId: fgId, parkedJobId: jobId },
+    600: { pid: 600, kind: "bg", jobId, sessionId: bgId2, procStart: "Mon Nov 30 09:59:50 2026" },
+  };
+  textFiles = {
+    [`${HOME}/.claude/jobs/${jobId}/state.json`]: JSON.stringify({ state: "working", sessionId: bgId1, resumeSessionId: bgId2 }),
+  };
+  const second = (await readAll(host, [claudeAgent("t1")], shared)).get("t1");
+  assert.equal(second?.state === "ok" && second.used, 10000);
+
+  // Returned to foreground cleanly (parkedJobId cleared): resumes normal fg session lookup with no ps/sessions scan.
+  sessions = { 500: { pid: 500, kind: "interactive", sessionId: fgId } };
+  const callsBeforeReturn = host.calls.length;
+  const third = (await readAll(host, [claudeAgent("t1")], shared)).get("t1");
+  assert.equal(third?.state === "ok" && third.used, 130631);
+  assert.ok(!host.calls.slice(callsBeforeReturn).some((c) => c.command === PROGRAMS.env || (c.command === PROGRAMS.find && c.args[0] === `${HOME}/.claude/sessions`)));
+});
+
+test("Claude parked job: validates jobId and sessionId before any path lookup", async () => {
+  for (const badJobId of ["../../etc/passwd", "a1b2c3d4/../../x", "not-hex", ""]) {
+    const readPaths = [];
+    const host = fakeHost({
+      hc: { t1: terminal(500) },
+      sessions: { 500: { pid: 500, sessionId: SESSION, parkedJobId: badJobId } },
+    });
+    const origRead = host.readTextFile;
+    host.readTextFile = async (p) => { readPaths.push(p); return origRead(p); };
+    const entry = (await readAll(host, [claudeAgent("t1")], ctx())).get("t1");
+    assert.deepEqual(entry, { state: "na", reason: "invalid parked job", kind: "claude" });
+    assert.deepEqual(readPaths, [`${HOME}/.claude/sessions/500.json`], "never reads jobs path for invalid jobId");
+    assert.deepEqual(host.calls, [], "never runs find or ps for invalid jobId");
+  }
+
+  // Invalid resumeSessionId in state.json must not fall back to job's first sessionId or run find/ps.
+  const badResumeHost = fakeHost({
+    hc: { t1: terminal(500) },
+    sessions: { 500: { pid: 500, sessionId: SESSION, parkedJobId: "a1b2c3d4" } },
+    textFiles: {
+      [`${HOME}/.claude/jobs/a1b2c3d4/state.json`]: JSON.stringify({ state: "working", sessionId: SESSION, resumeSessionId: "../../etc/passwd" }),
+    },
+  });
+  assert.deepEqual((await readAll(badResumeHost, [claudeAgent("t1")], ctx())).get("t1"), { state: "na", reason: "invalid parked job session", kind: "claude" });
+  assert.deepEqual(badResumeHost.calls, []);
+
+  // Invalid sessionId in live bg session record must never reach find in projects/.
+  const badBgSessionHost = fakeHost({
+    hc: { t1: terminal(500) },
+    sessions: {
+      500: { pid: 500, sessionId: SESSION, parkedJobId: "a1b2c3d4" },
+      600: { pid: 600, kind: "bg", jobId: "a1b2c3d4", sessionId: "../../etc/passwd", procStart: "Mon Nov 30 09:59:55 2026" },
+    },
+    textFiles: {
+      [`${HOME}/.claude/jobs/a1b2c3d4/state.json`]: JSON.stringify({ state: "working", sessionId: SESSION }),
+    },
+    find: (args) => (args[0] === `${HOME}/.claude/sessions` ? `${HOME}/.claude/sessions/600.json\n` : ""),
+    procs: "600 Mon Nov 30 09:59:55 2026 claude\n",
+  });
+  assert.deepEqual((await readAll(badBgSessionHost, [claudeAgent("t1")], ctx())).get("t1"), { state: "na", reason: "invalid parked job session", kind: "claude" });
+  assert.ok(!badBgSessionHost.calls.some((c) => c.command === PROGRAMS.find && c.args[0] === `${HOME}/.claude/projects`));
+});
+
+test("Claude parked job: a live job idle between turns shows usage whatever its state and tempo", async () => {
+  const bgSession = "22222222-3333-4444-8555-666666666666";
+  const jobId = "a1b2c3d4";
+  const bgPath = `${HOME}/.claude/projects/-w/${bgSession}.jsonl`;
+  for (const status of [
+    { state: "done", tempo: "idle" },
+    { state: "done" },
+    { state: "working", tempo: "idle" },
+    { state: "working", tempo: "active" },
+    { state: "failed", tempo: "idle" },
+    { state: "stopped", tempo: "idle" },
+    {},
+  ]) {
+    const host = fakeHost({
+      hc: { t1: terminal(500) },
+      sessions: {
+        500: { pid: 500, sessionId: SESSION, parkedJobId: jobId },
+        600: { pid: 600, kind: "bg", jobId, sessionId: bgSession, procStart: "Thu Dec  3 09:59:55 2026" },
+      },
+      textFiles: { [`${HOME}/.claude/jobs/${jobId}/state.json`]: JSON.stringify({ ...status, sessionId: bgSession }) },
+      find: (args) => {
+        if (args[0] === `${HOME}/.claude/sessions`) return `${HOME}/.claude/sessions/600.json\n`;
+        return args[4] === `${bgSession}.jsonl` ? `${bgPath}\n` : "";
+      },
+      procs: "  600 Thu Dec  3 09:59:55 2026     /Users/fictional/.local/share/claude/versions/1.2.3\n",
+      files: { [bgPath]: CLAUDE },
+    });
+    const entry = (await readAll(host, [claudeAgent("t1")], ctx())).get("t1");
+    assert.equal(entry?.state === "ok" && entry.used, 130631, JSON.stringify(status));
+  }
+});
+
+test("Claude parked job: missing, finished or returned jobs while parkedJobId is stale show n/a", async () => {
+  const jobId = "a1b2c3d4";
+  const statePath = `${HOME}/.claude/jobs/${jobId}/state.json`;
+
+  for (const [stateText, reason] of [
+    [null, "parked job not found"],
+    ["{", "invalid parked job state"],
+  ]) {
+    const host = fakeHost({
+      hc: { t1: terminal(500) },
+      sessions: { 500: { pid: 500, sessionId: SESSION, parkedJobId: jobId } },
+      ...(stateText !== null ? { textFiles: { [statePath]: stateText } } : {}),
+    });
+    assert.deepEqual((await readAll(host, [claudeAgent("t1")], ctx())).get("t1"), { state: "na", reason, kind: "claude" });
+    assert.deepEqual(host.calls, []);
+  }
+
+  const deadRecord = { pid: 600, kind: "bg", jobId, sessionId: SESSION, procStart: "Mon Nov 30 09:59:55 2026" };
+  for (const status of [
+    { state: "done", tempo: "idle" },
+    { state: "done", tempo: "active" },
+    { state: "working", tempo: "idle" },
+    { state: "working", tempo: "active" },
+    { state: "failed" },
+    { state: "stopped" },
+  ]) {
+    for (const record of [undefined, deadRecord]) {
+      const host = fakeHost({
+        hc: { t1: terminal(500) },
+        sessions: { 500: { pid: 500, sessionId: SESSION, parkedJobId: jobId }, ...(record ? { 600: record } : {}) },
+        textFiles: { [statePath]: JSON.stringify({ ...status, sessionId: SESSION }) },
+        find: (args) => {
+          if (args[0] !== `${HOME}/.claude/sessions`) return `${transcriptPath}\n`;
+          return `${HOME}/.claude/sessions/500.json\n${record ? `${HOME}/.claude/sessions/600.json\n` : ""}`;
+        },
+        procs: "500 Mon Nov 30 09:59:50 2026 claude\n",
+        files: { [transcriptPath]: CLAUDE },
+      });
+      const label = `${JSON.stringify(status)} ${record ? "dead record" : "no record"}`;
+      assert.deepEqual(
+        (await readAll(host, [claudeAgent("t1")], ctx())).get("t1"),
+        { state: "na", reason: "parked job not running", kind: "claude" }, label);
+      assert.equal(host.calls.some((c) => c.command === PROGRAMS.env), record !== undefined, `${label}: ps only with a bg record`);
+    }
+  }
+});
+
+test("Claude parked job: rejects dead or reused PIDs and filters stale bg records alongside a live one", async () => {
+  const bgSession = "22222222-3333-4444-8555-666666666666";
+  const staleSession = "33333333-3333-4444-8555-666666666666";
+  const jobId = "a1b2c3d4";
+
+  // Dead or reused pids, missing or unrecognized procStart, and records of another job, pid or kind.
+  const deadAndReusedCases = [
+    ["dead pid", { pid: 600, kind: "bg", jobId, sessionId: bgSession, procStart: "Mon Nov 30 09:59:55 2026" }, "500 Mon Nov 30 09:59:50 2026 claude\n"],
+    ["reused by non-claude", { pid: 600, kind: "bg", jobId, sessionId: bgSession, procStart: "Mon Nov 30 09:59:55 2026" }, "600 Mon Nov 30 09:59:55 2026 /bin/zsh\n"],
+    ["reused claude procStart mismatch", { pid: 600, kind: "bg", jobId, sessionId: bgSession, procStart: "Mon Nov 30 08:00:00 2026" }, "600 Mon Nov 30 09:59:55 2026 claude\n"],
+    ["no procStart", { pid: 600, kind: "bg", jobId, sessionId: bgSession }, "600 Mon Nov 30 09:59:55 2026 claude\n"],
+    ["null procStart", { pid: 600, kind: "bg", jobId, sessionId: bgSession, procStart: null }, "600 Mon Nov 30 09:59:55 2026 claude\n"],
+    ["startedAt only", { pid: 600, kind: "bg", jobId, sessionId: bgSession, startedAt: Date.parse("2026-11-30T09:59:55Z") }, "600 Mon Nov 30 09:59:55 2026 claude\n"],
+    ["reused by claude one second later", { pid: 600, kind: "bg", jobId, sessionId: bgSession, procStart: "Mon Nov 30 09:59:55 2026" }, "600 Mon Nov 30 09:59:56 2026 claude\n"],
+    ["empty procStart", { pid: 600, kind: "bg", jobId, sessionId: bgSession, procStart: "" }, "600 Mon Nov 30 09:59:55 2026 claude\n"],
+    ["procStart in another format", { pid: 600, kind: "bg", jobId, sessionId: bgSession, procStart: "2026-11-30T09:59:55Z" }, "600 Mon Nov 30 09:59:55 2026 claude\n"],
+    ["another job", { pid: 600, kind: "bg", jobId: "d4c3b2a1", sessionId: bgSession, procStart: "Mon Nov 30 09:59:55 2026" }, "600 Mon Nov 30 09:59:55 2026 claude\n"],
+    ["another pid", { pid: 601, kind: "bg", jobId, sessionId: bgSession, procStart: "Mon Nov 30 09:59:55 2026" }, "600 Mon Nov 30 09:59:55 2026 claude\n601 Mon Nov 30 09:59:55 2026 claude\n"],
+    ["not a bg session", { pid: 600, kind: "interactive", jobId, sessionId: bgSession, procStart: "Mon Nov 30 09:59:55 2026" }, "600 Mon Nov 30 09:59:55 2026 claude\n"],
+  ];
+  for (const [label, bgRec, procs] of deadAndReusedCases) {
+    const host = fakeHost({
+      hc: { t1: terminal(500) },
+      sessions: { 500: { pid: 500, sessionId: SESSION, parkedJobId: jobId }, 600: bgRec },
+      textFiles: { [`${HOME}/.claude/jobs/${jobId}/state.json`]: JSON.stringify({ state: "working", sessionId: bgSession }) },
+      find: (args) => (args[0] === `${HOME}/.claude/sessions` ? `${HOME}/.claude/sessions/600.json\n` : ""),
+      procs: String(procs),
+    });
+    assert.deepEqual((await readAll(host, [claudeAgent("t1")], ctx())).get("t1"), { state: "na", reason: "parked job not running", kind: "claude" }, String(label));
+  }
+
+  // A ps that fails says nothing about the process, unlike its message-free exit 1 for a dead pid.
+  for (const [ran, reason] of /** @type {const} */ ([
+    [{ code: 1, stdout: "", stderr: "" }, "parked job not running"],
+    [{ code: 1, stdout: "", stderr: "ps: illegal option" }, "read failed"],
+    [{ code: 127, stdout: "", stderr: "" }, "read failed"],
+  ])) {
+    const host = fakeHost({
+      hc: { t1: terminal(500) },
+      sessions: {
+        500: { pid: 500, sessionId: SESSION, parkedJobId: jobId },
+        600: { pid: 600, kind: "bg", jobId, sessionId: bgSession, procStart: "Mon Nov 30 09:59:55 2026" },
+      },
+      textFiles: { [`${HOME}/.claude/jobs/${jobId}/state.json`]: JSON.stringify({ state: "working", sessionId: bgSession }) },
+      find: (args) => (args[0] === `${HOME}/.claude/sessions` ? `${HOME}/.claude/sessions/600.json\n` : ""),
+    });
+    const exec = host.exec;
+    host.exec = async (command, args, options) => (command === PROGRAMS.env ? ran : exec(command, args, options));
+    assert.deepEqual((await readAll(host, [claudeAgent("t1")], ctx())).get("t1"), { state: "na", reason, kind: "claude" });
+  }
+
+  // Stale dead record 599 + reused record 598 + untrusted pid mismatch 597 alongside live 600.
+  const bgPath = `${HOME}/.claude/projects/-w/${bgSession}.jsonl`;
+  const mixedHost = fakeHost({
+    hc: { t1: terminal(500) },
+    sessions: {
+      500: { pid: 500, sessionId: SESSION, parkedJobId: jobId },
+      597: { pid: 999, kind: "bg", jobId, sessionId: staleSession },
+      598: { pid: 598, kind: "bg", jobId, sessionId: staleSession, procStart: "Mon Nov 30 07:00:00 2026" },
+      599: { pid: 599, kind: "bg", jobId, sessionId: staleSession, procStart: "Mon Nov 30 09:59:55 2026" },
+      600: { pid: 600, kind: "bg", jobId, sessionId: bgSession, procStart: "Mon Nov 30 09:59:55 2026" },
+    },
+    textFiles: { [`${HOME}/.claude/jobs/${jobId}/state.json`]: JSON.stringify({ state: "working", sessionId: bgSession }) },
+    find: (args) => {
+      if (args[0] === `${HOME}/.claude/sessions`) {
+        return [597, 598, 599, 600].map((p) => `${HOME}/.claude/sessions/${p}.json`).join("\n");
+      }
+      return args[4] === `${bgSession}.jsonl` ? bgPath : "";
+    },
+    procs: "598 Mon Nov 30 09:59:55 2026 claude\n600 Mon Nov 30 09:59:55 2026 /Users/fictional/.local/bin/claude\n",
+    files: { [bgPath]: CLAUDE },
+  });
+  const entry = (await readAll(mixedHost, [claudeAgent("t1")], ctx())).get("t1");
+  assert.equal(entry?.state, "ok");
+  assert.equal(entry?.state === "ok" && entry.used, 130631);
+});
+
+test("Claude parked job: disagreement or duplicate live bg records produce n/a, and shared scan runs once per round", async () => {
+  const s1 = "22222222-3333-4444-8555-666666666666";
+  const s2 = "33333333-3333-4444-8555-666666666666";
+  const job1 = "a1b2c3d4";
+  const job2 = "d4c3b2a1";
+
+  // Disagreement between live bg sessionId and state.json resumeSessionId.
+  const mismatchHost = fakeHost({
+    hc: { t1: terminal(500) },
+    sessions: {
+      500: { pid: 500, sessionId: SESSION, parkedJobId: job1 },
+      600: { pid: 600, kind: "bg", jobId: job1, sessionId: s1, procStart: "Mon Nov 30 09:59:55 2026" },
+    },
+    textFiles: { [`${HOME}/.claude/jobs/${job1}/state.json`]: JSON.stringify({ state: "working", sessionId: s1, resumeSessionId: s2 }) },
+    find: (args) => (args[0] === `${HOME}/.claude/sessions` ? `${HOME}/.claude/sessions/600.json\n` : ""),
+    procs: "600 Mon Nov 30 09:59:55 2026 claude\n",
+  });
+  assert.deepEqual((await readAll(mismatchHost, [claudeAgent("t1")], ctx())).get("t1"), { state: "na", reason: "parked job session mismatch", kind: "claude" });
+
+  // Duplicate live bg records for the same jobId.
+  const dupHost = fakeHost({
+    hc: { t1: terminal(500) },
+    sessions: {
+      500: { pid: 500, sessionId: SESSION, parkedJobId: job1 },
+      600: { pid: 600, kind: "bg", jobId: job1, sessionId: s1, procStart: "Mon Nov 30 09:59:55 2026" },
+      601: { pid: 601, kind: "bg", jobId: job1, sessionId: s1, procStart: "Mon Nov 30 09:59:55 2026" },
+    },
+    textFiles: { [`${HOME}/.claude/jobs/${job1}/state.json`]: JSON.stringify({ state: "working", sessionId: s1 }) },
+    find: (args) => (args[0] === `${HOME}/.claude/sessions` ? `${HOME}/.claude/sessions/600.json\n${HOME}/.claude/sessions/601.json\n` : ""),
+    procs: "600 Mon Nov 30 09:59:55 2026 claude\n601 Mon Nov 30 09:59:55 2026 claude\n",
+  });
+  assert.deepEqual((await readAll(dupHost, [claudeAgent("t1")], ctx())).get("t1"), { state: "na", reason: "parked job ambiguous", kind: "claude" });
+
+  // Two parked Claude agents + one unparked Claude agent share one sessions find and one ps call.
+  const p1 = `${HOME}/.claude/projects/-w/${s1}.jsonl`;
+  const p2 = `${HOME}/.claude/projects/-w/${s2}.jsonl`;
+  const sharedHost = fakeHost({
+    hc: { t1: terminal(500), t2: terminal(501), t3: terminal(502) },
+    sessions: {
+      500: { pid: 500, sessionId: SESSION, parkedJobId: job1 },
+      501: { pid: 501, sessionId: SESSION, parkedJobId: job2 },
+      502: { pid: 502, sessionId: SESSION },
+      600: { pid: 600, kind: "bg", jobId: job1, sessionId: s1, procStart: "Mon Nov 30 09:59:55 2026" },
+      601: { pid: 601, kind: "bg", jobId: job2, sessionId: s2, procStart: "Mon Nov 30 09:59:55 2026" },
+    },
+    textFiles: {
+      [`${HOME}/.claude/jobs/${job1}/state.json`]: JSON.stringify({ state: "working", sessionId: s1 }),
+      [`${HOME}/.claude/jobs/${job2}/state.json`]: JSON.stringify({ state: "working", sessionId: s2 }),
+    },
+    find: (args) => {
+      if (args[0] === `${HOME}/.claude/sessions`) {
+        return [500, 501, 502, 600, 601].map((p) => `${HOME}/.claude/sessions/${p}.json`).join("\n");
+      }
+      if (args[4] === `${s1}.jsonl`) return p1;
+      if (args[4] === `${s2}.jsonl`) return p2;
+      if (args[4] === `${SESSION}.jsonl`) return transcriptPath;
+      return "";
+    },
+    procs: "600 Mon Nov 30 09:59:55 2026 claude\n601 Mon Nov 30 09:59:55 2026 claude\n",
+    files: { [p1]: CLAUDE, [p2]: CLAUDE, [transcriptPath]: CLAUDE },
+  });
+  const entries = await readAll(sharedHost, [claudeAgent("t1"), claudeAgent("t2"), claudeAgent("t3")], ctx());
+  assert.equal(entries.get("t1")?.state, "ok");
+  assert.equal(entries.get("t2")?.state, "ok");
+  assert.equal(entries.get("t3")?.state, "ok");
+  assert.equal(sharedHost.calls.filter((c) => c.command === PROGRAMS.find && c.args[0] === `${HOME}/.claude/sessions`).length, 1);
+  assert.equal(sharedHost.calls.filter((c) => c.command === PROGRAMS.env).length, 1);
 });
