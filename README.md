@@ -93,8 +93,12 @@ window, as shown.
 The mod asks Herdr for the agents (`agents()`), then for each local one runs `hc get <address>
 --json`, which reports the agent's own process (`foreground`) and so its pid.
 
-- **Claude Code.** `~/.claude/sessions/<pid>.json` names the running session; its transcript is
-  `~/.claude/projects/*/<session id>.jsonl`, found once and remembered. Without that session
+- **Claude Code.** `~/.claude/sessions/<pid>.json` names the running session; when `parkedJobId`
+  is present, the mod resolves the live background job instead via
+  `~/.claude/jobs/<job id>/state.json` (`resumeSessionId` after `/clear`, else `sessionId`) and
+  the matching live `kind: "bg"` session record verified with `ps` (showing `n/a` if the job is
+  stopped, finished, stale, or mismatched). The resolved session's transcript is
+  `~/.claude/projects/*/<session id>.jsonl`, found once and remembered. Without a valid session
   file the entry is `n/a` ("no session file").
 - **Codex.** Codex keeps its rollout file (`~/.codex/sessions/.../rollout-*.jsonl`) open, so the
   mod finds the rollout through the process tree (`ps`, then `lsof`). That is exact: it works
