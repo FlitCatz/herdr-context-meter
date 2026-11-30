@@ -21,9 +21,9 @@ import {
  * @typedef {{ address: string, app: string | null, program?: { name?: string } }} AgentRef
  * @typedef {{ promise: Promise<Foreground | null>, timedOut: boolean }} InFlightForeground
  * @typedef {(ms: number, fn: () => void) => ({ cancel?: () => void } | null | undefined)} AfterFn
- * @typedef {{ paths: Map<string, string>, subagents: Map<string, boolean>, windows: Record<string, unknown>, inFlight?: Map<string, InFlightForeground>, after?: AfterFn, now?: () => number }} Context
+ * @typedef {{ paths: Map<string, string>, subagents: Map<string, boolean>, windows: Record<string, unknown>, inFlight?: Map<string, InFlightForeground>, after?: AfterFn }} Context
  * @typedef {{ pid: number, argv?: string[] }} Foreground
- * @typedef {{ records: { pid: number, jobId: string, sessionId: unknown, procStart: unknown }[], procs: Map<number, { etimeMs: number, command: string }> }} BgSnapshot
+ * @typedef {{ jobId: string, sessionId: unknown }} BgSession
  */
 
 export const PROGRAMS = {
@@ -31,6 +31,7 @@ export const PROGRAMS = {
   head: "/usr/bin/head",
   find: "/usr/bin/find",
   ps: "/bin/ps",
+  env: "/usr/bin/env",
   lsof: "/usr/sbin/lsof",
 };
 
@@ -46,8 +47,6 @@ export const HEAD_BYTES = 4096;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const JOB_ID = /^[0-9a-f]{8}$/i;
-const START_TOLERANCE_MS = 60_000;
-const LSTART_UTC = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4}$/;
 const ROLLOUT = /\/rollout-[^/]+\.jsonl$/;
 const AGY_CONV = /\/\.gemini\/antigravity-cli\/(?:conversations\/([0-9a-f-]{36})\.db(?:-shm|-wal)?|brain\/([0-9a-f-]{36})(?:\/|$))/i;
 
@@ -196,61 +195,28 @@ function parseJsonObject(text) {
 }
 
 /**
- * Parses `ps -A -o pid=,etime=,command=` output into elapsed time and command per pid.
- * Using `etime=` avoids locale-dependent `lstart=` formatting.
+ * Whether a background session record's process is still running: in `ps -o pid=,lstart=,comm=`
+ * output its pid has the start time the record's `procStart` names and a Claude executable.
  * @param {string} psText
- * @returns {Map<number, { etimeMs: number, command: string }>}
- */
-export function parsePsProcesses(psText) {
-  /** @type {Map<number, { etimeMs: number, command: string }>} */
-  const procs = new Map();
-  for (const line of psText.split("\n")) {
-    const m = /^\s*(\d+)\s+(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)\s+(.+)$/.exec(line);
-    if (!m) continue;
-    const pid = Number(m[1]);
-    if (!Number.isInteger(pid) || pid <= 0) continue;
-    const days = Number(m[2] ?? 0);
-    const hours = Number(m[3] ?? 0);
-    const mins = Number(m[4]);
-    const secs = Number(m[5]);
-    const etimeMs = (((days * 24 + hours) * 60 + mins) * 60 + secs) * 1000;
-    procs.set(pid, { etimeMs, command: m[6].trim() });
-  }
-  return procs;
-}
-
-/**
- * Parses `procStart` written by Claude Code (`LC_ALL=C TZ=UTC ps -o lstart=`).
- * @param {unknown} value
- * @returns {number | null}
- */
-function parseProcStart(value) {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  if (!LSTART_UTC.test(trimmed)) return null;
-  const ms = Date.parse(`${trimmed} UTC`);
-  return Number.isFinite(ms) ? ms : null;
-}
-
-/**
- * Verifies a background session record refers to a live Claude process whose start time
- * matches `ps`, ruling out exited processes and OS PID reuse.
- * @param {{ procStart: unknown }} rec
- * @param {{ etimeMs: number, command: string } | undefined} proc
- * @param {number} now
+ * @param {{ pid: number, procStart: unknown }} rec
  * @returns {boolean}
  */
-function isSameClaudeProcess(rec, proc, now) {
-  if (!proc || !/claude/i.test(proc.command)) return false;
-  const startMs = parseProcStart(rec.procStart);
-  return startMs !== null && Math.abs(now - proc.etimeMs - startMs) <= START_TOLERANCE_MS;
+function isLiveClaude(psText, rec) {
+  if (typeof rec.procStart !== "string") return false;
+  const procStart = rec.procStart.trim().split(/\s+/).join(" ");
+  return psText.split("\n").some((line) => {
+    const fields = line.trim().split(/\s+/);
+    return Number(fields[0]) === rec.pid
+      && fields.slice(1, 6).join(" ") === procStart
+      && /claude/i.test(fields.slice(6).join(" "));
+  });
 }
 
 /**
- * Reads background Claude session files (`kind: "bg"` with valid `jobId`) and snapshots `ps`
- * only when at least one background candidate exists.
+ * The background Claude sessions (`kind: "bg"` with a valid `jobId`) whose process is running;
+ * `ps` is asked about those pids only. C locale and UTC are how Claude Code writes `procStart`.
  * @param {Host} host
- * @returns {Promise<BgSnapshot>}
+ * @returns {Promise<BgSession[]>}
  */
 async function readBgSessions(host) {
   const ran = await host.exec(
@@ -279,10 +245,14 @@ async function readBgSessions(host) {
     };
   }));
   const records = parsed.filter((r) => r !== null);
-  if (records.length === 0) return { records: [], procs: new Map() };
-  const ps = await host.exec(PROGRAMS.ps, ["-A", "-o", "pid=,etime=,command="], { timeout: EXEC_TIMEOUT_MS });
-  if (ps.code !== 0) throw new Error("ps failed");
-  return { records, procs: parsePsProcesses(ps.stdout) };
+  if (records.length === 0) return [];
+  const ps = await host.exec(
+    PROGRAMS.env,
+    ["LC_ALL=C", "TZ=UTC", PROGRAMS.ps, "-o", "pid=,lstart=,comm=", "-p", records.map((r) => r.pid).join(",")],
+    { timeout: EXEC_TIMEOUT_MS });
+  // ps exits 1 without a message when none of the pids is running.
+  if (ps.code !== 0 && (ps.code !== 1 || ps.stderr.trim())) throw new Error("ps failed");
+  return records.filter((r) => isLiveClaude(ps.stdout, r));
 }
 
 /**
@@ -290,11 +260,10 @@ async function readBgSessions(host) {
  * session ID, requiring the job state and a live `bg` process to agree on it.
  * @param {Host} host
  * @param {string} jobId validated 8-hex job id
- * @param {() => Promise<BgSnapshot>} getBg
- * @param {number} now
+ * @param {() => Promise<BgSession[]>} getBg
  * @returns {Promise<{ sessionId: string } | { reason: string }>}
  */
-async function resolveParkedClaudeSession(host, jobId, getBg, now) {
+async function resolveParkedClaudeSession(host, jobId, getBg) {
   const stateText = await host.readTextFile(`${host.home}/.claude/jobs/${jobId}/state.json`);
   if (stateText === null) return { reason: "parked job not found" };
   const jobState = parseJsonObject(stateText);
@@ -305,9 +274,8 @@ async function resolveParkedClaudeSession(host, jobId, getBg, now) {
   if (typeof stateSessionId !== "string" || !UUID.test(stateSessionId)) {
     return { reason: "invalid parked job session" };
   }
-  const { records, procs } = await getBg();
   const targetJob = jobId.toLowerCase();
-  const live = records.filter((r) => r.jobId.toLowerCase() === targetJob && isSameClaudeProcess(r, procs.get(r.pid), now));
+  const live = (await getBg()).filter((r) => r.jobId.toLowerCase() === targetJob);
   if (live.length === 0) return { reason: "parked job not running" };
   if (live.length > 1) return { reason: "parked job ambiguous" };
   const bgSessionId = live[0].sessionId;
@@ -326,11 +294,10 @@ async function resolveParkedClaudeSession(host, jobId, getBg, now) {
  * transcript.
  * @param {Host} host
  * @param {number} pid
- * @param {() => Promise<BgSnapshot>} getBg
- * @param {number} now
+ * @param {() => Promise<BgSession[]>} getBg
  * @returns {Promise<{ sessionId: string } | { reason: string }>}
  */
-async function claudeSession(host, pid, getBg, now) {
+async function claudeSession(host, pid, getBg) {
   const text = await host.readTextFile(`${host.home}/.claude/sessions/${pid}.json`).catch(none);
   const o = parseJsonObject(text);
   if (!o || o.pid !== pid) return { reason: "no session file" };
@@ -338,7 +305,7 @@ async function claudeSession(host, pid, getBg, now) {
     if (typeof o.parkedJobId !== "string" || !JOB_ID.test(o.parkedJobId)) {
       return { reason: "invalid parked job" };
     }
-    return resolveParkedClaudeSession(host, o.parkedJobId, getBg, now);
+    return resolveParkedClaudeSession(host, o.parkedJobId, getBg);
   }
   return typeof o.sessionId === "string" && UUID.test(o.sessionId)
     ? { sessionId: o.sessionId }
@@ -350,11 +317,11 @@ async function claudeSession(host, pid, getBg, now) {
  * @param {Host} host
  * @param {Foreground} fg
  * @param {Context} ctx
- * @param {() => Promise<BgSnapshot>} getBg
+ * @param {() => Promise<BgSession[]>} getBg
  * @returns {Promise<{ path: string } | { reason: string }>}
  */
 async function claudeTranscript(host, fg, ctx, getBg) {
-  const resolved = await claudeSession(host, fg.pid, getBg, ctx.now?.() ?? Date.now());
+  const resolved = await claudeSession(host, fg.pid, getBg);
   if ("reason" in resolved) return resolved;
   const { sessionId } = resolved;
   const known = ctx.paths.get(sessionId);
@@ -372,7 +339,7 @@ async function claudeTranscript(host, fg, ctx, getBg) {
  * @param {Host} host
  * @param {Foreground} fg
  * @param {Context} ctx
- * @param {() => Promise<BgSnapshot>} getBg
+ * @param {() => Promise<BgSession[]>} getBg
  * @returns {Promise<Entry>}
  */
 async function readClaude(host, fg, ctx, getBg) {
@@ -648,7 +615,7 @@ export async function readAll(host, agents, ctx) {
     try { openByAddress = await openFiles(host, lsofTargets); } catch (err) { openFailure = reasonOf(err); }
   }
   const fallbackAgyModel = needsAgySettings ? await agySettingsModel(host) : null;
-  /** @type {Promise<BgSnapshot> | null} */
+  /** @type {Promise<BgSession[]> | null} */
   let bgSessions = null;
   const getBgSessions = () => (bgSessions ??= readBgSessions(host));
 

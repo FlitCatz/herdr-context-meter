@@ -96,8 +96,8 @@ The mod asks Herdr for the agents (`agents()`), then for each local one runs `hc
 - **Claude Code.** `~/.claude/sessions/<pid>.json` names the running session; when `parkedJobId`
   is present, the mod resolves the live background job instead via
   `~/.claude/jobs/<job id>/state.json` (`resumeSessionId` after `/clear`, else `sessionId`) and
-  the matching `kind: "bg"` session record. That record's pid must be a running Claude process
-  whose start time matches `procStart`, checked with `ps`; the job's own `state` is not used, since
+  the matching `kind: "bg"` session record. That record's pid must be a running Claude executable
+  whose start time is exactly `procStart`, checked with `ps`; the job's own `state` is not used, since
   it reads `done` between turns too. Without such a process, or if the two session ids differ, the
   entry is `n/a`. The resolved session's transcript is
   `~/.claude/projects/*/<session id>.jsonl`, found once and remembered. Without a valid session
@@ -150,8 +150,9 @@ Claude's session file is read whole, for `pid`, `sessionId` and `parkedJobId`. F
 the mod also reads these whole: the job's `~/.claude/jobs/<job id>/state.json`, which also holds
 text about the job such as its output, for `sessionId` and `resumeSessionId` only; and every
 `~/.claude/sessions/<pid>.json`, for `pid`, `kind`, `jobId`, `sessionId` and `procStart`. If any of
-those is a background session, it runs `ps -A -o pid=,etime=,command=`, which returns the command
-line of every process, and uses the elapsed time and whether the command names Claude.
+those is a background session, it runs `ps -o pid=,lstart=,comm=` for those sessions' pids only,
+and uses the start time and whether the executable's name or path says Claude; no arguments are
+read.
 
 Conversation text is not looked at, kept, logged or shown, and no reading is stored.
 
@@ -161,7 +162,7 @@ keeps its own behavior, which does write: the sidebar width (`layout.resize`, an
 order (`setAgentOrder`), pins (`terminal.pin`), and each agent's last state change and pending pins
 in this mod's own `localStorage` (`changed`, `pins`). Everything the reading runs goes through Herdr's `exec`,
 `hc` and `readTextFile`, by absolute program path (`/usr/bin/tail`, `/usr/bin/head`,
-`/usr/bin/find`, `/bin/ps`, `/usr/sbin/lsof`: macOS locations, listed in `PROGRAMS` in `sources.js`
+`/usr/bin/find`, `/bin/ps`, `/usr/bin/env`, `/usr/sbin/lsof`: macOS locations, listed in `PROGRAMS` in `sources.js`
 for other systems), so nothing depends on the `PATH` or folder Herdr was started from.
 
 ## Refreshing
