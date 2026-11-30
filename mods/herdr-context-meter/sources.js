@@ -2,7 +2,7 @@
 // `host` object, so the tests drive it with fakes; main.js hands it Herdr's own functions.
 //
 // Programs are run by absolute path, so nothing depends on the PATH Herdr was started with.
-// Every file is read with `tail -c`: a bounded slice from its end, never the whole transcript.
+// Every transcript is read with `tail -c`: a bounded slice from its end, never the whole file.
 // A Codex rollout's first line is also read, with `head -c`, only to tell a sub-agent's apart.
 
 import {
@@ -23,7 +23,7 @@ import {
  * @typedef {(ms: number, fn: () => void) => ({ cancel?: () => void } | null | undefined)} AfterFn
  * @typedef {{ paths: Map<string, string>, subagents: Map<string, boolean>, windows: Record<string, unknown>, inFlight?: Map<string, InFlightForeground>, after?: AfterFn, now?: () => number }} Context
  * @typedef {{ pid: number, argv?: string[] }} Foreground
- * @typedef {{ records: { pid: number, jobId: string, sessionId: unknown, procStart?: unknown, startedAt?: unknown }[], procs: Map<number, { etimeMs: number, command: string }> }} BgSnapshot
+ * @typedef {{ records: { pid: number, jobId: string, sessionId: unknown, procStart: unknown }[], procs: Map<number, { etimeMs: number, command: string }> }} BgSnapshot
  */
 
 export const PROGRAMS = {
@@ -46,7 +46,6 @@ export const HEAD_BYTES = 4096;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const JOB_ID = /^[0-9a-f]{8}$/i;
-const TERMINAL_JOB_STATES = new Set(["done", "failed", "stopped"]);
 const START_TOLERANCE_MS = 60_000;
 const LSTART_UTC = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4}$/;
 const ROLLOUT = /\/rollout-[^/]+\.jsonl$/;
@@ -228,31 +227,23 @@ export function parsePsProcesses(psText) {
 function parseProcStart(value) {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
-  if (!trimmed) return null;
-  const ms = Date.parse(LSTART_UTC.test(trimmed) ? `${trimmed} UTC` : trimmed);
+  if (!LSTART_UTC.test(trimmed)) return null;
+  const ms = Date.parse(`${trimmed} UTC`);
   return Number.isFinite(ms) ? ms : null;
 }
 
 /**
  * Verifies a background session record refers to a live Claude process whose start time
  * matches `ps`, ruling out exited processes and OS PID reuse.
- * @param {{ procStart?: unknown, startedAt?: unknown }} rec
+ * @param {{ procStart: unknown }} rec
  * @param {{ etimeMs: number, command: string } | undefined} proc
  * @param {number} now
  * @returns {boolean}
  */
 function isSameClaudeProcess(rec, proc, now) {
   if (!proc || !/claude/i.test(proc.command)) return false;
-  const approxStart = now - proc.etimeMs;
-  if (rec.procStart !== undefined && rec.procStart !== null) {
-    const startMs = parseProcStart(rec.procStart);
-    return startMs !== null && Math.abs(approxStart - startMs) <= START_TOLERANCE_MS;
-  }
-  if (rec.startedAt !== undefined && rec.startedAt !== null) {
-    return typeof rec.startedAt === "number" && Number.isFinite(rec.startedAt)
-      && Math.abs(approxStart - rec.startedAt) <= START_TOLERANCE_MS;
-  }
-  return true;
+  const startMs = parseProcStart(rec.procStart);
+  return startMs !== null && Math.abs(now - proc.etimeMs - startMs) <= START_TOLERANCE_MS;
 }
 
 /**
@@ -285,7 +276,6 @@ async function readBgSessions(host) {
       jobId: rec.jobId,
       sessionId: rec.sessionId,
       procStart: rec.procStart,
-      startedAt: rec.startedAt,
     };
   }));
   const records = parsed.filter((r) => r !== null);
@@ -297,7 +287,7 @@ async function readBgSessions(host) {
 
 /**
  * Resolves a foreground Claude session's `parkedJobId` to the background job's current
- * session ID, requiring a non-terminal job state and a live `bg` process that agree.
+ * session ID, requiring the job state and a live `bg` process to agree on it.
  * @param {Host} host
  * @param {string} jobId validated 8-hex job id
  * @param {() => Promise<BgSnapshot>} getBg
@@ -308,12 +298,7 @@ async function resolveParkedClaudeSession(host, jobId, getBg, now) {
   const stateText = await host.readTextFile(`${host.home}/.claude/jobs/${jobId}/state.json`);
   if (stateText === null) return { reason: "parked job not found" };
   const jobState = parseJsonObject(stateText);
-  if (!jobState || typeof jobState.state !== "string" || !jobState.state) {
-    return { reason: "invalid parked job state" };
-  }
-  if (TERMINAL_JOB_STATES.has(jobState.state) && jobState.tempo !== "active") {
-    return { reason: "parked job not running" };
-  }
+  if (!jobState) return { reason: "invalid parked job state" };
   // On /clear, Claude updates resumeSessionId while keeping the job's first sessionId.
   const hasResume = jobState.resumeSessionId !== undefined && jobState.resumeSessionId !== null;
   const stateSessionId = hasResume ? jobState.resumeSessionId : jobState.sessionId;

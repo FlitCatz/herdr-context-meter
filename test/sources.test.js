@@ -742,32 +742,85 @@ test("Claude parked job: validates jobId and sessionId before any path lookup", 
   assert.ok(!badBgSessionHost.calls.some((c) => c.command === PROGRAMS.find && c.args[0] === `${HOME}/.claude/projects`));
 });
 
-test("Claude parked job: finished, missing, or returned jobs while parkedJobId is stale show n/a without extra scans", async () => {
-  for (const [label, stateText, expectedReason] of [
-    ["missing state.json", null, "parked job not found"],
-    ["done state", JSON.stringify({ state: "done", sessionId: SESSION }), "parked job not running"],
-    ["failed state", JSON.stringify({ state: "failed", sessionId: SESSION }), "parked job not running"],
-    ["stopped/returned state", JSON.stringify({ state: "stopped", sessionId: SESSION }), "parked job not running"],
+test("Claude parked job: a live job idle between turns shows usage whatever its state and tempo", async () => {
+  const bgSession = "22222222-3333-4444-8555-666666666666";
+  const jobId = "a1b2c3d4";
+  const bgPath = `${HOME}/.claude/projects/-w/${bgSession}.jsonl`;
+  const now = Date.parse("2026-11-30T10:00:00Z");
+  for (const status of [
+    { state: "done", tempo: "idle" },
+    { state: "done" },
+    { state: "working", tempo: "idle" },
+    { state: "working", tempo: "active" },
+    { state: "failed", tempo: "idle" },
+    { state: "stopped", tempo: "idle" },
+    {},
   ]) {
     const host = fakeHost({
       hc: { t1: terminal(500) },
-      sessions: { 500: { pid: 500, sessionId: SESSION, parkedJobId: "a1b2c3d4" } },
-      ...(stateText !== null ? { textFiles: { [`${HOME}/.claude/jobs/a1b2c3d4/state.json`]: stateText } } : {}),
+      sessions: {
+        500: { pid: 500, sessionId: SESSION, parkedJobId: jobId },
+        600: { pid: 600, kind: "bg", jobId, sessionId: bgSession, procStart: "Mon Nov 30 09:59:55 2026" },
+      },
+      textFiles: { [`${HOME}/.claude/jobs/${jobId}/state.json`]: JSON.stringify({ ...status, sessionId: bgSession }) },
+      find: (args) => {
+        if (args[0] === `${HOME}/.claude/sessions`) return `${HOME}/.claude/sessions/600.json\n`;
+        return args[4] === `${bgSession}.jsonl` ? `${bgPath}\n` : "";
+      },
+      ps: "600 00:05 claude --bg\n",
+      files: { [bgPath]: CLAUDE },
     });
-    const entry = (await readAll(host, [claudeAgent("t1")], ctx())).get("t1");
-    assert.deepEqual(entry, { state: "na", reason: expectedReason, kind: "claude" }, String(label));
-    assert.deepEqual(host.calls, [], `${label}: smallest necessary lookup runs no find/ps`);
+    const entry = (await readAll(host, [claudeAgent("t1")], { ...ctx(), now: () => now })).get("t1");
+    assert.equal(entry?.state === "ok" && entry.used, 130631, JSON.stringify(status));
+  }
+});
+
+test("Claude parked job: missing, finished or returned jobs while parkedJobId is stale show n/a", async () => {
+  const jobId = "a1b2c3d4";
+  const statePath = `${HOME}/.claude/jobs/${jobId}/state.json`;
+  const now = Date.parse("2026-11-30T10:00:00Z");
+
+  for (const [stateText, reason] of [
+    [null, "parked job not found"],
+    ["{", "invalid parked job state"],
+  ]) {
+    const host = fakeHost({
+      hc: { t1: terminal(500) },
+      sessions: { 500: { pid: 500, sessionId: SESSION, parkedJobId: jobId } },
+      ...(stateText !== null ? { textFiles: { [statePath]: stateText } } : {}),
+    });
+    assert.deepEqual((await readAll(host, [claudeAgent("t1")], ctx())).get("t1"), { state: "na", reason, kind: "claude" });
+    assert.deepEqual(host.calls, []);
   }
 
-  // Non-terminal state.json, but no bg session file remains (returned or exited before state updated): skips ps.
-  const noBgHost = fakeHost({
-    hc: { t1: terminal(500) },
-    sessions: { 500: { pid: 500, sessionId: SESSION, parkedJobId: "a1b2c3d4" } },
-    textFiles: { [`${HOME}/.claude/jobs/a1b2c3d4/state.json`]: JSON.stringify({ state: "working", sessionId: SESSION }) },
-    find: (args) => (args[0] === `${HOME}/.claude/sessions` ? `${HOME}/.claude/sessions/500.json\n` : ""),
-  });
-  assert.deepEqual((await readAll(noBgHost, [claudeAgent("t1")], ctx())).get("t1"), { state: "na", reason: "parked job not running", kind: "claude" });
-  assert.ok(!noBgHost.calls.some((c) => c.command === PROGRAMS.ps), "skips ps when no bg session record exists");
+  const deadRecord = { pid: 600, kind: "bg", jobId, sessionId: SESSION, procStart: "Mon Nov 30 09:59:55 2026" };
+  for (const status of [
+    { state: "done", tempo: "idle" },
+    { state: "done", tempo: "active" },
+    { state: "working", tempo: "idle" },
+    { state: "working", tempo: "active" },
+    { state: "failed" },
+    { state: "stopped" },
+  ]) {
+    for (const record of [undefined, deadRecord]) {
+      const host = fakeHost({
+        hc: { t1: terminal(500) },
+        sessions: { 500: { pid: 500, sessionId: SESSION, parkedJobId: jobId }, ...(record ? { 600: record } : {}) },
+        textFiles: { [statePath]: JSON.stringify({ ...status, sessionId: SESSION }) },
+        find: (args) => {
+          if (args[0] !== `${HOME}/.claude/sessions`) return `${transcriptPath}\n`;
+          return `${HOME}/.claude/sessions/500.json\n${record ? `${HOME}/.claude/sessions/600.json\n` : ""}`;
+        },
+        ps: "500 00:10 claude\n",
+        files: { [transcriptPath]: CLAUDE },
+      });
+      const label = `${JSON.stringify(status)} ${record ? "dead record" : "no record"}`;
+      assert.deepEqual(
+        (await readAll(host, [claudeAgent("t1")], { ...ctx(), now: () => now })).get("t1"),
+        { state: "na", reason: "parked job not running", kind: "claude" }, label);
+      assert.equal(host.calls.some((c) => c.command === PROGRAMS.ps), record !== undefined, `${label}: ps only with a bg record`);
+    }
+  }
 });
 
 test("Claude parked job: rejects dead or reused PIDs and filters stale bg records alongside a live one", async () => {
@@ -776,12 +829,18 @@ test("Claude parked job: rejects dead or reused PIDs and filters stale bg record
   const jobId = "a1b2c3d4";
   const now = Date.parse("2026-11-30T10:00:00Z");
 
-  // Dead PID, non-claude PID reuse, procStart mismatch, and startedAt mismatch.
+  // Dead or reused pids, missing or unrecognized procStart, and records of another job, pid or kind.
   const deadAndReusedCases = [
     ["dead pid", { pid: 600, kind: "bg", jobId, sessionId: bgSession, procStart: "Mon Nov 30 09:59:55 2026" }, "500 00:10 claude\n"],
     ["reused by non-claude", { pid: 600, kind: "bg", jobId, sessionId: bgSession, procStart: "Mon Nov 30 09:59:55 2026" }, "600 00:05 /bin/zsh\n"],
     ["reused claude procStart mismatch", { pid: 600, kind: "bg", jobId, sessionId: bgSession, procStart: "Mon Nov 30 08:00:00 2026" }, "600 00:05 claude --bg\n"],
-    ["reused claude startedAt mismatch", { pid: 600, kind: "bg", jobId, sessionId: bgSession, startedAt: now - 3600_000 }, "600 00:05 claude --bg\n"],
+    ["no procStart", { pid: 600, kind: "bg", jobId, sessionId: bgSession }, "600 00:05 claude --bg\n"],
+    ["null procStart", { pid: 600, kind: "bg", jobId, sessionId: bgSession, procStart: null }, "600 00:05 claude --bg\n"],
+    ["startedAt only", { pid: 600, kind: "bg", jobId, sessionId: bgSession, startedAt: now - 5000 }, "600 00:05 claude --bg\n"],
+    ["procStart in another format", { pid: 600, kind: "bg", jobId, sessionId: bgSession, procStart: "2026-11-30T09:59:55Z" }, "600 00:05 claude --bg\n"],
+    ["another job", { pid: 600, kind: "bg", jobId: "d4c3b2a1", sessionId: bgSession, procStart: "Mon Nov 30 09:59:55 2026" }, "600 00:05 claude --bg\n"],
+    ["another pid", { pid: 601, kind: "bg", jobId, sessionId: bgSession, procStart: "Mon Nov 30 09:59:55 2026" }, "600 00:05 claude --bg\n601 00:05 claude --bg\n"],
+    ["not a bg session", { pid: 600, kind: "interactive", jobId, sessionId: bgSession, procStart: "Mon Nov 30 09:59:55 2026" }, "600 00:05 claude --bg\n"],
   ];
   for (const [label, bgRec, psOut] of deadAndReusedCases) {
     const host = fakeHost({
@@ -803,7 +862,7 @@ test("Claude parked job: rejects dead or reused PIDs and filters stale bg record
       597: { pid: 999, kind: "bg", jobId, sessionId: staleSession },
       598: { pid: 598, kind: "bg", jobId, sessionId: staleSession, procStart: "Mon Nov 30 07:00:00 2026" },
       599: { pid: 599, kind: "bg", jobId, sessionId: staleSession, procStart: "Mon Nov 30 09:59:55 2026" },
-      600: { pid: 600, kind: "bg", jobId, sessionId: bgSession, startedAt: now - 5000 },
+      600: { pid: 600, kind: "bg", jobId, sessionId: bgSession, procStart: "Mon Nov 30 09:59:55 2026" },
     },
     textFiles: { [`${HOME}/.claude/jobs/${jobId}/state.json`]: JSON.stringify({ state: "working", sessionId: bgSession }) },
     find: (args) => {
