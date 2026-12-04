@@ -581,6 +581,80 @@ test("the mounted namer honors Firstmate home and standalone ownership while pro
   assert.deepEqual(f.saved.get(owned), {});
 });
 
+test("the mounted namer uses the task's home tag when two backlogs share a task ID", async (t) => {
+  t.after(() => { delete globalThis.__checking; delete globalThis.__herdrMock; });
+  const f = tabNamerFixture();
+  f.spaces[0].tabs.length = f.panes.length = f.terminals.length = 0;
+  for (const [id, homeTag] of [
+    ["studio", "firstmate-770c9e51"], ["library", "firstmate-5e04161a"], ["unknown", ""],
+  ]) {
+    f.spaces[0].tabs.push({ id, name: id, named: false });
+    f.panes.push({ tab: id, terminal: id, status: "working" });
+    f.terminals.push({ address: id, labels: { "firstmate.task": "fm-shared", "firstmate.home": homeTag } });
+  }
+  globalThis.__herdrMock.exec = async (_command, _args, { cwd }) => ({
+    code: 0, stdout: cwd.replace("/example/", "/fictional/") + "\n",
+  });
+  globalThis.__herdrMock.readTextFile = async (path) => {
+    if (path === "/example/studio/data/backlog.md") return "- [ ] shared - Repair the microphone";
+    if (path === "/example/library/data/backlog.md") return "- [ ] shared - Catalog the atlases";
+    throw new Error("missing file");
+  };
+
+  f.view({ tab_namer: true, firstmate_homes: ["~/studio", "/example/library"] });
+  await Promise.all(f.jobs.slice(1).map((job) => job(f.cx)));
+  assert.deepEqual(Object.fromEntries(f.renames.map(({ id, name }) => [id, name])), {
+    studio: "Repair the microphone", library: "Catalog the atlases", unknown: "shared",
+  });
+  assert.deepEqual(f.renames.filter(({ id }) => id === "unknown"), [{ id: "unknown", name: "shared" }]);
+});
+
+test("the mounted namer keeps titles when two configured paths spell the same home", async (t) => {
+  t.after(() => { delete globalThis.__checking; delete globalThis.__herdrMock; });
+  const f = tabNamerFixture();
+  f.terminal.labels = { "firstmate.task": "fm-example", "firstmate.home": "2ndmate-demo-e2b8fd74" };
+
+  f.view({ tab_namer: true, firstmate_home: "~/mate", firstmate_homes: ["/example/mate-link"] });
+  await Promise.all(f.jobs.slice(1).map((job) => job(f.cx)));
+  assert.deepEqual(f.renames.at(-1), { id: "tab1", name: "notebook · Prepare demo" });
+});
+
+test("a slow, missing, or malformed backlog leaves the other configured home's titles available", async (t) => {
+  t.after(() => { delete globalThis.__checking; delete globalThis.__herdrMock; });
+  for (const contents of [null, "not a backlog row"]) {
+    const f = tabNamerFixture();
+    f.terminal.labels = { "firstmate.task": "fm-shared", "firstmate.home": "2ndmate-demo-e2b8fd74" };
+    f.spaces[0].tabs.push({ id: "library", name: "2", named: false });
+    f.panes.push({ tab: "library", terminal: "t2", status: "working" });
+    f.terminals.push({ address: "t2", labels: { "firstmate.task": "fm-shared", "firstmate.home": "firstmate-5e04161a" } });
+    let finishRead;
+    const badBacklog = new Promise((resolve) => { finishRead = resolve; });
+    globalThis.__herdrMock.exec = async (_command, _args, { cwd }) => ({
+      code: 0, stdout: cwd.replace("/example/", "/fictional/") + "\n",
+    });
+    globalThis.__herdrMock.readTextFile = async (path) => {
+      if (path === "/example/mate/.fm-secondmate-home") return "demo\n";
+      if (path === "/example/mate/data/backlog.md") {
+        const text = await badBacklog;
+        if (text !== null) return text;
+      }
+      if (path === "/example/library/data/backlog.md") return "- [ ] shared - Catalog the atlases";
+      throw new Error("missing file");
+    };
+
+    f.view({ tab_namer: true, firstmate_home: "~/mate", firstmate_homes: [" /example/library/ "] });
+    const jobs = f.jobs.slice(1).map((job) => job(f.cx));
+    try {
+      await new Promise(setImmediate);
+      assert.deepEqual(f.renames.at(-1), { id: "library", name: "Catalog the atlases" });
+    } finally {
+      finishRead(contents);
+      await Promise.all(jobs);
+    }
+    assert.deepEqual(f.renames.filter(({ id }) => id === "tab1"), [{ id: "tab1", name: "shared" }]);
+  }
+});
+
 test("render draws Priority space tag at exact Spaces dimensions (18x18, r5, 10.5px, 0 padding, 9px gap) and aligns rowLine", () => {
   globalThis.__checking = true;
   /** @type {any} */ (globalThis).__herdrMock = {
