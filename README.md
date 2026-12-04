@@ -27,7 +27,7 @@ Working 2
   `blocked` color) from **50%**. Both are props.
 - Hover the second line (or the collapsed rail bar) for the tab name, the model, and the token
   counts.
-- It only displays. It never clears or compacts anything.
+- The context meter only displays usage. It never clears or compacts anything.
 
 ## What it shows, per agent
 
@@ -269,16 +269,39 @@ Two more differences exist only so the tests can reach the code: `clean` and `ti
 | `warn` | `40` | Share (percent of the window) from which the entry is yellow. |
 | `critical` | `50` | Share from which it is red. A missing value, or one that is not a number above 0 and up to 100, falls back to its own default; if `warn` is then not below `critical`, both fall back to the defaults. |
 | `windows` | `{}` | Window per Claude or `agy` model, in tokens: `{ "claude-opus-5": 500000 }`. A key is a model id or its start (an `agy` display name such as `Gemini 4 Argon (High)` is matched as `gemini-4-argon`); the longest match wins and beats the built-in table. Setting a smaller window than the real one makes the shares reach the thresholds sooner. |
+| `tab_namer` | `false` | Set to `true` on the Agents block to enable the tab namer and show its control. |
+| `firstmate_home` | unset | Optional Firstmate home for resolving task names, for example `"~/firstmate"`. |
+
+### Optional tab naming
+
+Add `"tab_namer": true` to the Agents block's existing `props`. The tab icon and count sit
+beside the sort button and at the top of the folded rail. The count is named agent tabs
+over all agent tabs across spaces, including manually named tabs. A tab counts once if
+it has a terminal pane with an agent status, a recognized agent program, or a Firstmate
+task label.
+
+Left-click to enable naming and refresh immediately, or to refresh when it is already on.
+Right-click toggles naming, with naming resuming at the next refresh when turned back on.
+The button uses the theme's done color when on and blocked color when off. Hover for the
+state, count, and actions.
+
+Naming uses a Firstmate task title from the matching home's backlog first (or the task ID
+when the title is unavailable), then the terminal name, terminal title, or pane title for
+other agent tabs. It preserves manual names and remembers its own names across restarts.
+When migrating from the standalone tab namer, keep the same `firstmate_home` value and remove
+the standalone block in the same layout change. The Agents view uses the same saved on/off
+setting and owned names.
 
 ## Develop
 
 Plain JavaScript with `checkJs`, no build step. `usage.js` (reading and wording rules),
 `sources.js` (finding and tailing session files; all I/O through an injected host),
 `rounds.js` (the no-stall round tickets), `tags.js` (space-tag badges and row labels), and
-`meter.js` (polling and row/rail drawing through injected UI/host) are pure and tested; `main.js`
-is the cloned `agents` view.
+`meter.js` (polling and row/rail drawing through injected UI/host) are tested. The cloned
+`agents` view in `main.js` mounts the optional `tab-namer.js` helper. Its naming rules are
+in `naming.js`, which can run outside Herdr.
 
 ```sh
-npm test            # node --test: matching, usage math on fixtures, tail reader, no-stall, meter row/rail, space tags, title cleaning and saved-value recovery in main.js
+npm test            # Offline Node tests for the context meter, Agents view, and tab naming
 npm run check       # herdr-app check (also writes gpui-kit.d.ts) and tsc
 ```

@@ -4,6 +4,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, checking, exec, hc, home, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, readTextFile, window, layout } from "herdr";
 import { Meter } from "./meter.js";
+import { TabNamer } from "./tab-namer.js";
 import { agentRowName, SPACE_TAG_FONT_SIZE, SPACE_TAG_GAP, SPACE_TAG_H, SPACE_TAG_RADIUS, SPACE_TAG_W, spaceColor, spaceTagText } from "./tags.js";
 
 /** @typedef {import("gpui-kit").Color} Color */
@@ -125,7 +126,8 @@ export default class Agents extends View {
    * @param {Context} cx
    */
   init(_props, cx) {
-    if (props()?.sortMenu) return;
+    const settings = props();
+    if (settings?.sortMenu) return;
     /** @type {Set<string>} */
     this.folded = new Set();
     /** @type {string | null} */
@@ -142,13 +144,16 @@ export default class Agents extends View {
     /** @type {Map<string, { attempts: number, at: number }>} */
     this.migratingPins = new Map();
     // `herdr-app check` runs init() for real: skip polling (exec, file reads) and timers while checking.
-    this.meter = new Meter(checking() ? null : cx, {
+    const isChecking = checking();
+    this.meter = new Meter(isChecking ? null : cx, {
       ui: { div, h_flex },
       host: { exec, hc, readTextFile, home: home() },
       agents,
       props,
     });
-    if (!checking()) cx.timer.every(30000, (cx) => cx.notify());
+    if (!isChecking) cx.timer.every(30000, (cx) => cx.notify());
+    // The mounted Agents view owns naming even when its header folds into the rail.
+    this.tabNamer = !isChecking && settings?.tab_namer === true ? new TabNamer(cx) : null;
   }
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
@@ -425,8 +430,11 @@ export default class Agents extends View {
     // agent's own title, never an automatic tab number unless two rows would
     // otherwise read the same.
     // Read the pane snapshot once: every host read copies the whole list into JS.
-    const leads = leadPanes(panes());
-    const tabs = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab]));
+    const allPanes = panes();
+    const allSpaces = spaces();
+    const namingControl = this.tabNamer?.control(t, collapsed, allSpaces, allPanes, all);
+    const leads = leadPanes(allPanes);
+    const tabs = new Map(allSpaces.flatMap(s => s.tabs).map(tab => [tab.id, tab]));
     const labels = new Map(list.map(a => {
       const tab = tabs.get(a.tab);
       const many = tabCounts.get(a.tab) > 1;
@@ -605,8 +613,16 @@ export default class Agents extends View {
       .border_t(1)
       .border_color(t.border)
       .text_size(13)
-      .when(!collapsed, (el) =>
-        el.child(
+      .when(!collapsed, (el) => {
+        const sortButton = div()
+          .id("ag-sort")
+          .text_size(11)
+          .text_color(t.dim)
+          .hover((s) => s.text_color(t.foreground))
+          .on_click(() => openOverlay({ mod: "herdr-context-meter", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }))
+          .tooltip(`Sort agents: ${sort.label}`)
+          .child(svg(`mods/workspace-chrome/${sort.icon}.svg`).size(14));
+        return el.child(
           h_flex()
             .px(16)
             .h(41)
@@ -616,17 +632,13 @@ export default class Agents extends View {
             .items_center()
             .justify_between()
             .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Agents"))
-            .child(
-              div()
-                .id("ag-sort")
-                .text_size(11)
-                .text_color(t.dim)
-                .hover((s) => s.text_color(t.foreground))
-                .on_click(() => openOverlay({ mod: "herdr-context-meter", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }))
-                .tooltip(`Sort agents: ${sort.label}`)
-                .child(svg(`mods/workspace-chrome/${sort.icon}.svg`).size(14)),
-            ),
-        ),
+            .child(namingControl
+              ? h_flex().items_center().gap(6).child(namingControl).child(sortButton)
+              : sortButton),
+        );
+      })
+      .when(collapsed && Boolean(namingControl), (el) =>
+        el.child(h_flex().px(3).py(3).flex_none().child(namingControl)),
       )
       .when(list.length === 0 && !collapsed, (el) =>
         el.child(div().px(12).text_size(12).text_color(t.dim).child("No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not.")),
