@@ -7,6 +7,8 @@ import { FIRSTMATE_HOME, FIRSTMATE_TASK, agentTabs, countNamed, formatHomeTag, p
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {import("./naming.js").AgentTab} AgentTab */
+/** @typedef {import("./naming.js").Tasks} Tasks */
+/** @typedef {{ id: string | null, tasks: Tasks, readAt: number, loading: boolean }} Backlog */
 
 // Shared (persisted) state, so on/off and the names this mod set survive restarts
 // and every copy of the button agrees.
@@ -18,13 +20,19 @@ const OWNED = "herdr-tab-namer.owned";
 const TICK_MS = 4000;
 const BACKLOG_MS = 15000;
 
-/** The Firstmate home from the layout's props (`firstmate_home`), with `~` expanded. */
-function firstmateHome() {
-  const value = props()?.firstmate_home;
+/** @param {unknown} value */
+function homePath(value) {
   if (typeof value !== "string" || !value.trim()) return null;
   const path = value.trim().replace(/\/+$/, "");
   if (!path) return null;
   return path === "~" || path.startsWith("~/") ? home() + path.slice(1) : path;
+}
+
+function firstmateHomes() {
+  const settings = props();
+  const homes = Array.isArray(settings?.firstmate_homes) ? settings.firstmate_homes : [];
+  const singleHome = homePath(settings?.firstmate_home) ?? homePath(settings?.home);
+  return new Set([singleHome, ...homes.map(homePath)].filter((path) => path !== null));
 }
 
 /**
@@ -62,14 +70,8 @@ export class TabNamer {
   constructor(cx) {
     /** @type {Record<string, import("./naming.js").Sent>} */
     this.pending = {};
-    /** @type {import("./naming.js").Tasks} */
-    this.tasks = new Map();
-    /** @type {string | null} */
-    this.homeDir = null;
-    /** @type {string | null} */
-    this.homeId = null;
-    this.backlogAt = 0;
-    this.loading = false;
+    /** @type {Map<string, Backlog>} */
+    this.backlogs = new Map();
     cx.timer.every(TICK_MS, (cx) => this.tick(cx, false));
     this.tick(cx, false);
   }
@@ -86,20 +88,22 @@ export class TabNamer {
   tick(cx, force) {
     if (!force && !this.enabled()) return;
     const tabs = tabsFrom();
-    const homeDir = firstmateHome();
-    if (homeDir !== this.homeDir) {
-      this.homeDir = homeDir;
-      this.homeId = null;
-      this.tasks = new Map();
-      this.backlogAt = 0;
-    }
+    const homeDirs = firstmateHomes();
+    for (const dir of this.backlogs.keys()) if (!homeDirs.has(dir)) this.backlogs.delete(dir);
     const taskLabels = tabs.map((t) => t.terminal?.labels).filter((l) => l?.[FIRSTMATE_TASK]);
-    if (homeDir && taskLabels.length) {
-      const age = Date.now() - this.backlogAt;
-      const unknown = !this.homeId || taskLabels.some((l) =>
-        l[FIRSTMATE_HOME] === this.homeId && !this.tasks.has(taskId(l[FIRSTMATE_TASK]))
-      );
-      if (force || age > BACKLOG_MS || (unknown && age > TICK_MS)) this.loadBacklog(cx, homeDir);
+    if (taskLabels.length) {
+      for (const dir of homeDirs) {
+        let backlog = this.backlogs.get(dir);
+        if (!backlog) {
+          backlog = { id: null, tasks: new Map(), readAt: 0, loading: false };
+          this.backlogs.set(dir, backlog);
+        }
+        const age = Date.now() - backlog.readAt;
+        const unknown = !backlog.id || taskLabels.some((l) =>
+          l[FIRSTMATE_HOME] === backlog.id && !backlog.tasks.has(taskId(l[FIRSTMATE_TASK]))
+        );
+        if (force || age > BACKLOG_MS || (unknown && age > TICK_MS)) this.loadBacklog(cx, dir, backlog);
+      }
     }
     this.apply(tabs, force);
   }
@@ -107,27 +111,27 @@ export class TabNamer {
   /**
    * @param {Context} cx
    * @param {string} homeDir
+   * @param {Backlog} backlog
    */
-  loadBacklog(cx, homeDir) {
-    if (this.loading) return;
-    this.loading = true;
-    this.backlogAt = Date.now();
+  loadBacklog(cx, homeDir, backlog) {
+    if (backlog.loading) return;
+    backlog.loading = true;
+    backlog.readAt = Date.now();
     cx.spawn(async (cx) => {
       try {
-        const [homeId, text] = await Promise.all([
-          resolveHomeId(homeDir),
-          readTextFile(`${homeDir}/data/backlog.md`).catch(/** @returns {string | null} */ () => null),
-        ]);
-        if (this.homeDir !== homeDir) return;
-        this.homeId = homeId;
+        const homeId = await resolveHomeId(homeDir);
+        let text = null;
+        try { text = await readTextFile(`${homeDir}/data/backlog.md`); } catch { /* keep cached tasks */ }
+        if (this.backlogs.get(homeDir) !== backlog) return;
+        backlog.id = homeId;
         // Known tasks are kept: one that leaves the backlog keeps its name while its terminal
         // lives, and a missing or unreadable backlog changes nothing.
         const parsed = parseBacklog(text);
-        if (parsed) this.tasks = new Map([...this.tasks, ...parsed]);
+        if (parsed) for (const [id, task] of parsed) backlog.tasks.set(id, task);
         if (this.enabled()) this.apply(tabsFrom(), false);
         cx.notify();
       } finally {
-        this.loading = false;
+        backlog.loading = false;
       }
     });
   }
@@ -139,11 +143,16 @@ export class TabNamer {
   apply(tabs, force) {
     const owned = /** @type {Record<string, import("./naming.js").Owned>} */ (shared(OWNED) ?? {});
     const tabIds = new Set(spaces().flatMap((s) => s.tabs.map((t) => t.id)));
+    /** @type {Map<string, Tasks | null>} */
+    const tasksByHome = new Map();
+    // A tag shared by two backlogs cannot establish which one owns a terminal.
+    for (const { id, tasks } of this.backlogs.values()) {
+      if (id) tasksByHome.set(id, tasksByHome.has(id) ? null : tasks);
+    }
     const next = reconcile(tabs, {
       owned,
       pending: this.pending,
-      tasks: this.tasks,
-      homeId: this.homeId,
+      tasksByHome,
       now: Date.now(),
       tabIds,
       force,

@@ -8,6 +8,7 @@
 /** @typedef {{ tabs?: Tab[] }} Space */
 /** @typedef {{ project: string, title: string }} Task */
 /** @typedef {Map<string, Task>} Tasks */
+/** @typedef {Map<string, Tasks | null>} TasksByHome */
 /** @typedef {Tab & { pane: Pane, terminal: Terminal | null }} AgentTab */
 /** @typedef {{ name: string, at: number, prev?: string, alts?: string[] }} Sent */
 /** @typedef {string | { name: string, prev: string }} Owned */
@@ -189,18 +190,17 @@ export function generalName(terminal, pane) {
 /**
  * The name a tab should carry: Firstmate's task first, then the general sources.
  * `fallback`: only the bare task id, because the Firstmate home doesn't know the task
- * or the terminal's `firstmate.home` label does not match `homeId`.
+ * or its `firstmate.home` label doesn't identify a configured home.
  * @param {AgentTab} entry
- * @param {Tasks} tasks
- * @param {string | null} [homeId]
+ * @param {TasksByHome} tasksByHome
  * @returns {{ name: string, fallback: boolean } | null}
  */
-export function wantedName(entry, tasks, homeId = null) {
+export function wantedName(entry, tasksByHome) {
   const label = entry.terminal?.labels?.[FIRSTMATE_TASK];
   if (typeof label === "string" && label) {
     const terminalHome = entry.terminal?.labels?.[FIRSTMATE_HOME];
-    const sameHome = typeof homeId === "string" && homeId !== "" && terminalHome === homeId;
-    const name = sameHome ? firstmateName(label, tasks) : null;
+    const tasks = terminalHome ? tasksByHome.get(terminalHome) : null;
+    const name = tasks ? firstmateName(label, tasks) : null;
     return name ? { name, fallback: false } : { name: truncate(taskId(label)), fallback: true };
   }
   const name = generalName(entry.terminal, entry.pane);
@@ -299,9 +299,12 @@ export function machineOf(id) {
  * the mod's names looking like a person's for good. `force` (a click)
  * sends a wanted rename again even while the same one is still pending.
  * @param {AgentTab[]} tabs
- * @param {{ owned?: Record<string, Owned>, pending?: Record<string, Sent>, tasks?: Tasks, homeId?: string | null, now?: number, tabIds?: Set<string> | null, force?: boolean }} state
+ * @param {{ owned?: Record<string, Owned>, pending?: Record<string, Sent>, tasks?: Tasks, homeId?: string | null, tasksByHome?: TasksByHome, now?: number, tabIds?: Set<string> | null, force?: boolean }} state
  */
-export function reconcile(tabs, { owned = {}, pending = {}, tasks = new Map(), homeId = null, now = 0, tabIds = null, force = false }) {
+export function reconcile(tabs, {
+  owned = {}, pending = {}, tasks = new Map(), homeId = null,
+  tasksByHome = homeId ? new Map([[homeId, tasks]]) : new Map(), now = 0, tabIds = null, force = false,
+}) {
   /** @type {Record<string, { name: string, prev?: string }>} */
   const nextOwned = {};
   /** @type {Record<string, Sent>} */
@@ -329,7 +332,7 @@ export function reconcile(tabs, { owned = {}, pending = {}, tasks = new Map(), h
     }
     if (tab.named && (tab.name === sent?.name || tab.name === mine?.name)) nextOwned[tab.id] = { name: tab.name };
     else if (sent && now - sent.at < PENDING_MS) nextPending[tab.id] = sent;
-    const want = wantedName(tab, tasks, homeId);
+    const want = wantedName(tab, tasksByHome);
     if (!want || (tab.named && tab.name === want.name)) continue;
     // A bare task id never replaces a name this mod already gave (a backlog that couldn't
     // be read, or another copy pointed at another home).
