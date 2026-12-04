@@ -7,6 +7,7 @@ import * as herdr from "herdr";
 import { hasLayoutDividerAboveAgents } from "./layout-divider.js";
 import { Meter } from "./meter.js";
 import { TabNamer } from "./tab-namer.js";
+import { UsagePart } from "./usage-part.js";
 import { agentRowName, SPACE_TAG_FONT_SIZE, SPACE_TAG_GAP, SPACE_TAG_H, SPACE_TAG_RADIUS, SPACE_TAG_W, spaceColor, spaceTagText } from "./tags.js";
 
 /** @typedef {import("gpui-kit").Color} Color */
@@ -130,6 +131,10 @@ export default class Agents extends View {
   init(_props, cx) {
     const settings = props();
     if (settings?.sortMenu) return;
+    if (settings?.part === "usage") {
+      this.usage = new UsagePart(cx);
+      return;
+    }
     /** @type {Set<string>} */
     this.folded = new Set();
     /** @type {string | null} */
@@ -156,6 +161,10 @@ export default class Agents extends View {
     if (!isChecking) cx.timer.every(30000, (cx) => cx.notify());
     // The mounted Agents view owns naming even when its header folds into the rail.
     this.tabNamer = !isChecking && settings?.tab_namer === true ? new TabNamer(cx) : null;
+  }
+
+  close() {
+    this.usage?.close();
   }
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
@@ -347,6 +356,7 @@ export default class Agents extends View {
     const t = /** @type {Record<string, Color>} */ (theme());
     const settings = props();
     if (settings?.sortMenu) return this.sortMenu(t);
+    if (this.usage) return this.usage.render(t);
     const root = layout();
     const sidebarPx = find(root, "sidebar")?.size?.px ?? Infinity;
     const collapsed = sidebarPx < 160;
