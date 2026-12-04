@@ -160,8 +160,11 @@ The context reading (`meter.js`, `sources.js`) writes nothing. The agents list i
 keeps its own behavior, which does write: the sidebar width (`layout.resize`, and
 `sidebar.width`/`sidebar.collapsed` in `shared.json`), the sort choice (`agents.sort`), the agent
 order (`setAgentOrder`), pins (`terminal.pin`), and each agent's last state change and pending pins
-in this mod's own `localStorage` (`changed`, `pins`). Everything the reading runs goes through Herdr's `exec`,
-`hc` and `readTextFile`, by absolute program path (`/usr/bin/tail`, `/usr/bin/head`,
+in this mod's own `localStorage` (`changed`, `pins`). With `tab_namer` on, the tab namer renames agent
+tabs (`tab.rename`) and keeps its on/off setting and the names it set in `shared.json`
+(`herdr-tab-namer.enabled`, `herdr-tab-namer.owned`); with `firstmate_home` set it also reads that
+home's `data/backlog.md` and `.fm-secondmate-home` and runs `pwd -P` there to match task labels.
+Everything the context reading runs goes through Herdr's `exec`, `hc` and `readTextFile`, by absolute program path (`/usr/bin/tail`, `/usr/bin/head`,
 `/usr/bin/find`, `/bin/ps`, `/usr/bin/env`, `/usr/sbin/lsof`: macOS locations, listed in `PROGRAMS` in `sources.js`
 for other systems), so nothing depends on the `PATH` or folder Herdr was started from.
 
@@ -178,8 +181,8 @@ last successful read is older than 35 seconds turns to `n/a` instead of showing 
 
 Requires Herdr 0.1.16 or later (`main.js` imports `checking` from `herdr`).
 
-1. Copy `mods/herdr-context-meter/` into `~/.config/herdr-app/mods/` (the `.js` files and
-   `mod.json`; `jsconfig.json` is only for editing).
+1. Copy `mods/herdr-context-meter/` into `~/.config/herdr-app/mods/` (the `.js` files,
+   `tab-namer.svg` and `mod.json`; `jsconfig.json` is only for editing).
 2. Herdr's own layouts are read-only, so use a clone (one you already have, or
    `herdr-app do layout.clone '{"name":"main","as":"my-main"}'`).
 3. In the clone, find the `agents` block in the sidebar:
