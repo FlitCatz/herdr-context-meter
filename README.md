@@ -27,7 +27,7 @@ Working 2
   `blocked` color) from **50%**. Both are props.
 - Hover the second line (or the collapsed rail bar) for the tab name, the model, and the token
   counts.
-- It only displays. It never clears or compacts anything.
+- The context meter only displays usage. It never clears or compacts anything.
 
 ## What it shows, per agent
 
@@ -160,8 +160,11 @@ The context reading (`meter.js`, `sources.js`) writes nothing. The agents list i
 keeps its own behavior, which does write: the sidebar width (`layout.resize`, and
 `sidebar.width`/`sidebar.collapsed` in `shared.json`), the sort choice (`agents.sort`), the agent
 order (`setAgentOrder`), pins (`terminal.pin`), and each agent's last state change and pending pins
-in this mod's own `localStorage` (`changed`, `pins`). Everything the reading runs goes through Herdr's `exec`,
-`hc` and `readTextFile`, by absolute program path (`/usr/bin/tail`, `/usr/bin/head`,
+in this mod's own `localStorage` (`changed`, `pins`). With `tab_namer` on, the tab namer renames agent
+tabs (`tab.rename`) and keeps its on/off setting and the names it set in `shared.json`
+(`herdr-tab-namer.enabled`, `herdr-tab-namer.owned`); with `firstmate_home` set it also reads that
+home's `data/backlog.md` and `.fm-secondmate-home` and runs `pwd -P` there to match task labels.
+Everything the context reading runs goes through Herdr's `exec`, `hc` and `readTextFile`, by absolute program path (`/usr/bin/tail`, `/usr/bin/head`,
 `/usr/bin/find`, `/bin/ps`, `/usr/bin/env`, `/usr/sbin/lsof`: macOS locations, listed in `PROGRAMS` in `sources.js`
 for other systems), so nothing depends on the `PATH` or folder Herdr was started from.
 
@@ -178,8 +181,8 @@ last successful read is older than 35 seconds turns to `n/a` instead of showing 
 
 Requires Herdr 0.1.16 or later (`main.js` imports `checking` from `herdr`).
 
-1. Copy `mods/herdr-context-meter/` into `~/.config/herdr-app/mods/` (the `.js` files and
-   `mod.json`; `jsconfig.json` is only for editing).
+1. Copy `mods/herdr-context-meter/` into `~/.config/herdr-app/mods/` (the `.js` files,
+   `tab-namer.svg` and `mod.json`; `jsconfig.json` is only for editing).
 2. Herdr's own layouts are read-only, so use a clone (one you already have, or
    `herdr-app do layout.clone '{"name":"main","as":"my-main"}'`).
 3. In the clone, find the `agents` block in the sidebar:
@@ -218,11 +221,14 @@ simple, all meter polling/rendering lives in `meter.js` and space-tag/label help
 
 The behavior hunks:
 
-1. **Imports:** `import { Meter } from "./meter.js";` and `import { agentRowName, SPACE_TAG_FONT_SIZE, SPACE_TAG_GAP, SPACE_TAG_H, SPACE_TAG_RADIUS, SPACE_TAG_W, spaceColor, spaceTagText } from "./tags.js";`,
+1. **Imports:** `import * as herdr from "herdr";`, `import { hasLayoutDividerAboveAgents } from "./layout-divider.js";`, `import { Meter } from "./meter.js";`, `import { TabNamer } from "./tab-namer.js";` and `import { agentRowName, SPACE_TAG_FONT_SIZE, SPACE_TAG_GAP, SPACE_TAG_H, SPACE_TAG_RADIUS, SPACE_TAG_W, spaceColor, spaceTagText } from "./tags.js";`,
    plus `checking`, `exec`, `hc`, `home`, `readTextFile` from `"herdr"`.
-2. **`init(_props, cx)`:** instantiates `this.meter = new Meter(checking() ? null : cx, { ui: { div, h_flex }, host: { exec, hc, readTextFile, home: home() }, agents, props })`
-   and guards the 30-second redraw timer with `if (!checking()) cx.timer.every(30000, (cx) => cx.notify())`;
-   skipping both while `herdr-app check` runs `init()` prevents background polling (exec, file reads)
+2. **`init(_props, cx)`:** reads `const settings = props()` once (the `sortMenu` early return tests
+   `settings?.sortMenu`) and `const isChecking = checking()`, instantiates
+   `this.meter = new Meter(isChecking ? null : cx, { ui: { div, h_flex }, host: { exec, hc, readTextFile, home: home() }, agents, props })`,
+   guards the 30-second redraw timer with `if (!isChecking) cx.timer.every(30000, (cx) => cx.notify())`,
+   and sets `this.tabNamer = !isChecking && settings?.tab_namer === true ? new TabNamer(cx) : null`;
+   skipping these while `herdr-app check` runs `init()` prevents background polling (exec, file reads)
    and avoids a stranded-timer warning when `check` tears down.
 3. **`render()` — `this.listed` & tags:** maps each address to its `AgentInfo` instead of its status
    (`kidStatus` checks `const kept = listed.get(k.address); if (kept) return kept.status;` so kept
@@ -247,6 +253,19 @@ The behavior hunks:
    `collapsed` is `sidebarPx < 160` (the `narrow()` test) so `layout()` is read once.
 9. **`migratePins(all, now)`:** retries a dropped legacy `terminal.pin` migration after a
    5-second interval (up to 3 attempts) instead of blocking further attempts after the first send.
+10. **`render()` — tab namer:** reads `const allPanes = panes()` and `const allSpaces = spaces()` once
+    (used by `leadPanes(allPanes)` and the `tabs` map) and builds
+    `const namingControl = this.tabNamer?.control(t, collapsed, allSpaces, allPanes, all)`. The
+    expanded header's `ag-sort` button is pulled into a `sortButton` local, and the header's right
+    child is `h_flex().items_center().gap(6).child(namingControl).child(sortButton)` when
+    `namingControl` is set (otherwise `sortButton`). When `collapsed && Boolean(namingControl)`, a
+    centered `h_flex().min_h(28).flex_none()` row with `namingControl` goes above the agent list.
+11. **`render()` — top separator:** reads the layout once for both the sidebar width and
+    `hasLayoutDividerAboveAgents` from `layout-divider.js`. Apply the root's top border only when
+    that helper finds no adjacent visible column divider for the mounted Agents block. Suppress it
+    only when `herdr.placement?.()` returns `null` (a layout block) and `herdr.layoutOptions?.()`
+    returns an options object; overlays, floating copies, and Herdr builds without either API keep
+    their border.
 
 The type annotations for `checkJs`, spread through the file: the `@typedef` imports at the top,
 JSDoc `@param`/`@returns`/`@type` on functions, closures and fields, `this.hovered = null` in
@@ -269,16 +288,39 @@ Two more differences exist only so the tests can reach the code: `clean` and `ti
 | `warn` | `40` | Share (percent of the window) from which the entry is yellow. |
 | `critical` | `50` | Share from which it is red. A missing value, or one that is not a number above 0 and up to 100, falls back to its own default; if `warn` is then not below `critical`, both fall back to the defaults. |
 | `windows` | `{}` | Window per Claude or `agy` model, in tokens: `{ "claude-opus-5": 500000 }`. A key is a model id or its start (an `agy` display name such as `Gemini 4 Argon (High)` is matched as `gemini-4-argon`); the longest match wins and beats the built-in table. Setting a smaller window than the real one makes the shares reach the thresholds sooner. |
+| `tab_namer` | `false` | Set to `true` on the Agents block to enable the tab namer and show its control. |
+| `firstmate_home` | unset | Optional Firstmate home for resolving task names, for example `"~/firstmate"`. |
+
+### Optional tab naming
+
+Add `"tab_namer": true` to the Agents block's existing `props`. The tab icon and count sit
+beside the sort button and at the top of the folded rail. The count is named agent tabs
+over all agent tabs across spaces, including manually named tabs. A tab counts once if
+it has a terminal pane with an agent status, a recognized agent program, or a Firstmate
+task label.
+
+Left-click to enable naming and refresh immediately, or to refresh when it is already on.
+Right-click toggles naming, with naming resuming at the next refresh when turned back on.
+The control uses the same dim tint and foreground hover as its neighbors. It is quieter
+when naming is off. Hover for the state, count, and actions.
+
+Naming uses a Firstmate task title from the matching home's backlog first (or the task ID
+when the title is unavailable), then the terminal name, terminal title, or pane title for
+other agent tabs. It preserves manual names and remembers its own names across restarts.
+When migrating from the standalone tab namer, keep the same `firstmate_home` value and remove
+the standalone block in the same layout change. The Agents view uses the same saved on/off
+setting and owned names.
 
 ## Develop
 
 Plain JavaScript with `checkJs`, no build step. `usage.js` (reading and wording rules),
 `sources.js` (finding and tailing session files; all I/O through an injected host),
 `rounds.js` (the no-stall round tickets), `tags.js` (space-tag badges and row labels), and
-`meter.js` (polling and row/rail drawing through injected UI/host) are pure and tested; `main.js`
-is the cloned `agents` view.
+`meter.js` (polling and row/rail drawing through injected UI/host) are tested. The cloned
+`agents` view in `main.js` mounts the optional `tab-namer.js` helper. Its naming rules are
+in `naming.js`, which can run outside Herdr.
 
 ```sh
-npm test            # node --test: matching, usage math on fixtures, tail reader, no-stall, meter row/rail, space tags, title cleaning and saved-value recovery in main.js
+npm test            # Offline Node tests for the context meter, Agents view, and tab naming
 npm run check       # herdr-app check (also writes gpui-kit.d.ts) and tsc
 ```

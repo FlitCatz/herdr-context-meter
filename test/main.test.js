@@ -12,6 +12,7 @@ const EL_STUB = `function el(kind) {
         if (prop === "child") target.kids.push(args[0]);
         else if (prop === "children") target.kids.push(...args[0]);
         else if (prop === "when") { if (args[0]) args[1](api); }
+        else if (prop === "on_mouse_down") target.props["on_mouse_down_" + args[0]] = args[1];
         else target.props[String(prop)] = args.length <= 1 ? args[0] : args;
         return api;
       };
@@ -20,9 +21,9 @@ const EL_STUB = `function el(kind) {
   return api;
 }`;
 const HERDR_NAMES = ["exec", "hc", "home", "terminals", "panes", "focused", "spaces", "run", "theme", "shared",
-  "setShared", "setAgentOrder", "openOverlay", "closeOverlay", "props", "readTextFile", "window", "layout"];
+  "setShared", "setAgentOrder", "openOverlay", "closeOverlay", "props", "readTextFile", "window", "layout", "layoutOptions", "placement"];
 const STUBS = {
-  "gpui-kit": `export class View {}; ${EL_STUB} ${["div", "image", "svg"].map((n) => `export const ${n} = () => el("${n}");`).join(" ")}`,
+  "gpui-kit": `export class View {}; ${EL_STUB} export const div = () => el("div"); export const image = () => el("image"); export const svg = (path) => el("svg").path(path);`,
   "gpui-base": `${EL_STUB} ${["v_flex", "h_flex"].map((n) => `export const ${n} = () => el("${n}");`).join(" ")}`,
   herdr: `${HERDR_NAMES.map((n) => `export const ${n} = (...a) => globalThis.__herdrMock?.${n}?.(...a);`).join(" ")} export const agents = () => globalThis.__herdrMock?.agents?.() ?? []; export const checking = () => globalThis.__checking === true;`,
 };
@@ -140,6 +141,318 @@ function findEl(node, pred, parent = null) {
   }
   return null;
 }
+
+function tabNamerFixture() {
+  const saved = new Map();
+  const timers = new Map();
+  const renames = [];
+  const overlays = [];
+  const files = [];
+  const commands = [];
+  const jobs = [];
+  const tab = { id: "tab1", name: "1", named: false };
+  const terminal = { address: "t1", name: "Review notes" };
+  const panes = [{ tab: tab.id, terminal: terminal.address, status: "working" }];
+  const spaces = [{ tabs: [tab] }];
+  const terminals = [terminal];
+  const theme = { border: "#333333", done: "#589374", blocked: "#b3786b", foreground: "#dddddd", dim: "#888888" };
+  const cx = {
+    timer: { every: (ms, fn) => timers.set(ms, [...(timers.get(ms) ?? []), fn]) },
+    spawn: (fn) => jobs.push(fn),
+    notify: () => {},
+    stop_propagation: () => {},
+  };
+  let width = 268;
+  let viewProps = {};
+  let rows = [];
+  const view = (options = {}, { checking = false, px = 268, agents = [] } = {}) => {
+    viewProps = options;
+    width = px;
+    rows = agents;
+    globalThis.__checking = checking;
+    const agentsView = new Agents();
+    agentsView.init(options, cx);
+    return agentsView;
+  };
+  globalThis.localStorage = { getItem: () => null, removeItem: () => {}, setItem: () => {} };
+  globalThis.__herdrMock = {
+    props: () => viewProps,
+    agents: () => rows,
+    home: () => "/example",
+    layout: () => ({ id: "sidebar", size: { px: width } }),
+    theme: () => theme,
+    spaces: () => spaces,
+    terminals: () => terminals,
+    panes: () => panes,
+    shared: (key) => saved.get(key),
+    setShared: (key, value) => saved.set(key, value),
+    openOverlay: (overlay) => overlays.push(overlay),
+    run: (name, args) => { if (name === "tab.rename") renames.push(args); },
+    exec: async (...args) => {
+      commands.push(args);
+      return { code: 0, stdout: "/fictional/mate\n" };
+    },
+    readTextFile: async (path) => {
+      files.push(path);
+      if (path.endsWith(".fm-secondmate-home")) return "demo\n";
+      return "- [ ] example - notebook: Prepare demo (repo: notebook)";
+    },
+  };
+  return {
+    view, cx, jobs, timers, renames, files, commands, overlays, saved, spaces, panes, terminals, tab, terminal, theme,
+    resize: (px) => { width = px; },
+    tick: () => { for (const fn of timers.get(4000) ?? []) fn(cx); },
+    element: (tree, id) => findEl(tree, (node) => node.props?.id === id),
+  };
+}
+
+test("an opted-in Agents view starts exactly one namer before its first render at either width", (t) => {
+  t.after(() => { delete globalThis.__checking; delete globalThis.__herdrMock; });
+  for (const px of [268, 44]) {
+    const f = tabNamerFixture();
+    const view = f.view({ tab_namer: true }, { px });
+    assert.equal(f.timers.get(4000)?.length, 1);
+    assert.deepEqual(f.renames, [{ id: "tab1", name: "Review notes" }]);
+    const [control] = f.element(view.render(f.cx), "tab-namer") ?? [];
+    assert.ok(control);
+    f.resize(px === 44 ? 268 : 44);
+    assert.ok(f.element(view.render(f.cx), "tab-namer"));
+    assert.equal(f.timers.get(4000)?.length, 1);
+  }
+});
+
+test("the default layout, explicit opt-out, sort overlay and app check do not start or show a namer", (t) => {
+  t.after(() => { delete globalThis.__checking; delete globalThis.__herdrMock; });
+  for (const [options, runtime, timerIntervals] of [
+    [{ firstmate_home: "~/mate" }, {}, [5000, 30000]],
+    [{ tab_namer: false, firstmate_home: "~/mate" }, {}, [5000, 30000]],
+    [{ tab_namer: true, sortMenu: true, firstmate_home: "~/mate" }, {}, []],
+    [{ tab_namer: true, firstmate_home: "~/mate" }, { checking: true }, []],
+  ]) {
+    const f = tabNamerFixture();
+    f.terminal.labels = { "firstmate.task": "fm-example" };
+    const view = f.view(options, runtime);
+    assert.deepEqual([...f.timers.keys()], timerIntervals);
+    assert.equal(f.element(view.render(f.cx), "tab-namer"), null);
+    assert.deepEqual(f.renames, []);
+    assert.deepEqual(f.files, []);
+    assert.deepEqual(f.commands, []);
+    assert.equal(f.jobs.length, timerIntervals.length ? 1 : 0);
+  }
+});
+
+test("the header and rail show a count of agent tabs across spaces and keep the Layers action", (t) => {
+  t.after(() => { delete globalThis.__checking; delete globalThis.__herdrMock; });
+  const f = tabNamerFixture();
+  f.spaces.push({ tabs: [
+    { id: "task", name: "Hand named", named: true },
+    { id: "program", name: "2", named: false },
+    { id: "shell", name: "3", named: false },
+  ] });
+  f.panes.push(
+    { tab: "tab1", terminal: "t2", status: "idle" }, // two agents in one tab
+    { tab: "task", terminal: "t3", status: null },
+    { tab: "program", terminal: "t4", status: null, program: { key: "codex", agent: true } },
+    { tab: "shell", terminal: "t5", status: null },
+  );
+  f.terminals.push({ address: "t3", labels: { "firstmate.task": "fm-preview" } });
+  // The reported Agents rows omit both status-less agents.
+  const rows = ["t1", "t2"].map((address, i) => ({
+    address, tab: "tab1", pane: `p${i}`, status: "working", space: "s1", space_name: "Notes", seq: i,
+  }));
+  f.saved.set("agents.sort", "grouped");
+  const view = f.view({ tab_namer: true }, { agents: rows });
+  const expanded = view.render(f.cx);
+  const [control, actions] = f.element(expanded, "tab-namer");
+  const [sort, sortActions] = f.element(expanded, "ag-sort");
+  assert.equal(actions, sortActions);
+  assert.deepEqual(actions.kids, [control, sort]);
+  assert.equal(control.kids[0].props.path, "mods/herdr-context-meter/tab-namer.svg");
+  assert.equal(control.kids[1].kids[0], "1/3");
+  assert.match(control.props.tooltip, /1 of 3 agent tabs named/);
+  assert.equal(sort.kids[0].props.path, "mods/workspace-chrome/layers.svg");
+  sort.props.on_click();
+  assert.deepEqual(f.overlays, [{
+    mod: "herdr-context-meter", kind: "popup", width: 200, height: 140, props: { sortMenu: true },
+  }]);
+
+  // Additional rows for the same tab also leave the control at 1/3.
+  rows.push(...["t6", "t7"].map((address) => ({ ...rows[0], address })));
+  f.resize(44);
+  const rail = view.render(f.cx);
+  const [railControl, railWrapper] = f.element(rail, "tab-namer");
+  assert.equal(railControl.kind, "v_flex");
+  assert.equal(railControl.kids[0].props.path, "mods/herdr-context-meter/tab-namer.svg");
+  assert.equal(railControl.kids[1].kids[0], "1/3");
+  assert.ok(rail.kids.indexOf(railWrapper) < rail.kids.indexOf(f.element(rail, "ag-list")[0]));
+  assert.ok(f.element(rail, "ag-t1"));
+  assert.ok(f.element(rail, "collapse"));
+});
+
+test("the tab namer is borderless in the expanded Agents header and folded rail", (t) => {
+  t.after(() => { delete globalThis.__checking; delete globalThis.__herdrMock; });
+  const f = tabNamerFixture();
+  const view = f.view({ tab_namer: true });
+  for (const px of [268, 44]) {
+    f.resize(px);
+    for (const enabled of [true, false]) {
+      f.saved.set("herdr-tab-namer.enabled", enabled);
+      const [control] = f.element(view.render(f.cx), "tab-namer");
+      assert.equal(control.props.border, undefined, `sidebar width ${px}, naming enabled: ${enabled}`);
+    }
+  }
+});
+
+test("the tab namer uses the neighboring control's unfilled style in both sidebar widths", (t) => {
+  t.after(() => { delete globalThis.__checking; delete globalThis.__herdrMock; });
+  const f = tabNamerFixture();
+  const view = f.view({ tab_namer: true });
+  const hover = (node) => {
+    const style = {};
+    node.props.hover({
+      bg: (value) => { style.bg = value; },
+      text_color: (value) => { style.text_color = value; },
+    });
+    return style;
+  };
+  for (const [px, neighborId] of [[268, "ag-sort"], [44, "collapse"]]) {
+    f.resize(px);
+    for (const enabled of [true, false]) {
+      f.saved.set("herdr-tab-namer.enabled", enabled);
+      const tree = view.render(f.cx);
+      const [control] = f.element(tree, "tab-namer");
+      const [neighbor] = f.element(tree, neighborId);
+      for (const property of ["bg", "border", "rounded", "text_size", "text_color", "h", "px"]) {
+        assert.equal(control.props[property], neighbor.props[property], `${neighborId} ${property}`);
+      }
+      assert.deepEqual(hover(control), hover(neighbor));
+      assert.equal(control.kids[0].props.size, 14);
+      assert.equal(control.kids[0].props.text_color, undefined, "the icon inherits the control tint");
+      assert.equal(control.props.opacity, enabled ? undefined : 0.65);
+    }
+  }
+});
+
+test("Agents keeps its own top border only when its mounted block has no adjacent layout divider", (t) => {
+  t.after(() => { delete globalThis.__checking; delete globalThis.__herdrMock; });
+  const f = tabNamerFixture();
+  const settings = { tab_namer: true };
+  const agentsBlock = { id: "tasks", type: "block", content: { mod: "herdr-context-meter", props: settings } };
+  const spacesBlock = { id: "spaces", type: "block", content: { mod: "spaces" } };
+  const sidebar = {
+    id: "sidebar", type: "column", divider: { width: 1, color: "border" }, children: [spacesBlock, agentsBlock],
+  };
+  const options = {
+    divider: { kind: "switch", set: { off: { sidebar: { divider: null } } } },
+    spaces: { kind: "switch", set: { off: { spaces: { hidden: true } } } },
+  };
+  const cases = [
+    ["visible predecessor", sidebar, undefined],
+    ["folded sidebar", { ...sidebar, size: { px: 44 } }, undefined],
+    ["first child", { ...sidebar, children: [agentsBlock, spacesBlock] }, 1],
+    ["only visible child", { ...sidebar, children: [{ ...spacesBlock, hidden: true }, agentsBlock] }, 1],
+    ["hidden intervening sibling", { ...sidebar, children: [spacesBlock, { id: "hidden", hidden: true }, agentsBlock] }, undefined],
+    ["other placement", { ...sidebar, children: [spacesBlock, { ...agentsBlock, content: { mod: "other" } }] }, 1],
+    ["side-by-side divider", { ...sidebar, type: "row" }, 1],
+    ["zero-width divider", { ...sidebar, divider: { ...sidebar.divider, width: 0 } }, 1],
+    ["transparent divider", { ...sidebar, divider: { ...sidebar.divider, color: "#33333300" } }, 1],
+    ["gap between children", { ...sidebar, gap: 6 }, 1],
+    ["padding above the mounted block", { ...sidebar, children: [spacesBlock, { ...agentsBlock, padding: [4, 0] }] }, 1],
+    ["hidden ancestor", { type: "row", children: [{ ...sidebar, hidden: true }] }, 1],
+    ["inactive stack branch", { type: "stack", active: "other", children: [sidebar, { ...spacesBlock, id: "other" }] }, 1],
+    ["active stack branch", { type: "stack", active: "sidebar", children: [sidebar, spacesBlock] }, undefined],
+    ["ambiguous mounted block", { type: "row", children: [sidebar, { ...agentsBlock, id: "other" }] }, 1],
+    ["option clears divider", { ...sidebar, options }, 1, { divider: false }],
+    ["option hides predecessor", { ...sidebar, options }, 1, { spaces: false }],
+    ["overlay has no layout divider", sidebar, 1, {}, { ...settings, overlay: "popup-1" }],
+  ];
+  globalThis.__herdrMock.placement = () => null;
+  for (const [label, tree, expected, optionValues = {}, props = settings] of cases) {
+    globalThis.__herdrMock.layout = () => tree;
+    globalThis.__herdrMock.layoutOptions = () => optionValues;
+    const view = f.view(props);
+    assert.equal(view.render(f.cx).props.border_t, expected, label);
+  }
+  globalThis.__herdrMock.layout = () => sidebar;
+  for (const [label, optionValues] of [["options unavailable", undefined], ["options null", null], ["options invalid", ["divider"]]]) {
+    globalThis.__herdrMock.layoutOptions = () => optionValues;
+    assert.equal(f.view(settings).render(f.cx).props.border_t, 1, label);
+  }
+  globalThis.__herdrMock.layoutOptions = () => ({});
+  globalThis.__herdrMock.placement = () => undefined;
+  assert.equal(f.view(settings).render(f.cx).props.border_t, 1, "a Herdr without placement() keeps its line");
+  globalThis.__herdrMock.placement = () => ({ edge: "left" });
+  assert.equal(f.view(settings).render(f.cx).props.border_t, 1, "a floating copy keeps its line");
+});
+
+test("left click refreshes or enables naming immediately and right click toggles it through restart", (t) => {
+  t.after(() => { delete globalThis.__checking; delete globalThis.__herdrMock; });
+  const f = tabNamerFixture();
+  const enabled = "herdr-tab-namer.enabled";
+  const options = { tab_namer: true };
+  let view = f.view(options);
+  const button = () => f.element(view.render(f.cx), "tab-namer")[0];
+  let stopped = 0;
+  const cx = { ...f.cx, stop_propagation: () => stopped++ };
+  const left = () => {
+    button().props.on_mouse_down_left(null, cx);
+    button().props.on_click(null, cx);
+  };
+  const right = () => button().props.on_mouse_down_right(null, cx);
+  assert.equal(button().props.text_color, f.theme.dim);
+  left();
+  assert.deepEqual(f.renames, Array(2).fill({ id: "tab1", name: "Review notes" }), "left click resends pending work");
+  right();
+  assert.equal(f.saved.get(enabled), false);
+  assert.equal(button().props.opacity, 0.65);
+  assert.match(button().props.tooltip, /Tab namer is off/);
+  f.terminal.name = "Outline";
+  f.tick();
+  assert.equal(f.renames.length, 2);
+
+  f.timers.clear();
+  view = f.view(options, { px: 44 });
+  assert.equal(f.renames.length, 2, "a new view honors the standalone's saved off value");
+  right();
+  assert.equal(f.saved.get(enabled), true);
+  assert.equal(f.renames.length, 2, "right click waits for the next tick");
+  f.tick();
+  assert.deepEqual(f.renames.at(-1), { id: "tab1", name: "Outline" });
+
+  right();
+  f.terminal.name = "Final notes";
+  left();
+  assert.equal(f.saved.get(enabled), true);
+  assert.deepEqual(f.renames.at(-1), { id: "tab1", name: "Final notes" });
+  assert.equal(stopped, 5);
+});
+
+test("the mounted namer honors Firstmate home and standalone ownership while protecting manual names", async (t) => {
+  t.after(() => { delete globalThis.__checking; delete globalThis.__herdrMock; });
+  const f = tabNamerFixture();
+  const owned = "herdr-tab-namer.owned";
+  f.tab.name = "example";
+  f.tab.named = true;
+  f.terminal.labels = { "firstmate.task": "fm-example", "firstmate.home": "2ndmate-demo-e2b8fd74" };
+  // Standalone recorded a rename and restarted before Herdr showed it.
+  f.saved.set(owned, { tab1: { name: "notebook · Draft", prev: "example" } });
+  const options = { tab_namer: true, firstmate_home: " ~/mate/ " };
+  f.view(options);
+  assert.deepEqual(f.renames, []);
+  assert.equal(f.jobs.length, 2, "one context poll and one naming backlog job");
+  await f.jobs.pop()(f.cx);
+  assert.deepEqual(f.commands, [["pwd", ["-P"], { cwd: "/example/mate" }]]);
+  assert.deepEqual(f.files.sort(), ["/example/mate/.fm-secondmate-home", "/example/mate/data/backlog.md"]);
+  assert.deepEqual(f.renames, [{ id: "tab1", name: "notebook · Prepare demo" }]);
+  assert.deepEqual(f.saved.get(owned), { tab1: { name: "notebook · Prepare demo", prev: "example" } });
+  f.tab.name = "My own label";
+  f.timers.clear();
+  const restarted = f.view(options);
+  await f.jobs.pop()(f.cx);
+  f.element(restarted.render(f.cx), "tab-namer")[0].props.on_click(null, f.cx);
+  assert.equal(f.renames.length, 1, "even a forced refresh respects the manual name");
+  assert.deepEqual(f.saved.get(owned), {});
+});
 
 test("render draws Priority space tag at exact Spaces dimensions (18x18, r5, 10.5px, 0 padding, 9px gap) and aligns rowLine", () => {
   globalThis.__checking = true;
