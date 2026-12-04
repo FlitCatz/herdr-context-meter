@@ -218,11 +218,14 @@ simple, all meter polling/rendering lives in `meter.js` and space-tag/label help
 
 The behavior hunks:
 
-1. **Imports:** `import { Meter } from "./meter.js";` and `import { agentRowName, SPACE_TAG_FONT_SIZE, SPACE_TAG_GAP, SPACE_TAG_H, SPACE_TAG_RADIUS, SPACE_TAG_W, spaceColor, spaceTagText } from "./tags.js";`,
+1. **Imports:** `import { Meter } from "./meter.js";`, `import { TabNamer } from "./tab-namer.js";` and `import { agentRowName, SPACE_TAG_FONT_SIZE, SPACE_TAG_GAP, SPACE_TAG_H, SPACE_TAG_RADIUS, SPACE_TAG_W, spaceColor, spaceTagText } from "./tags.js";`,
    plus `checking`, `exec`, `hc`, `home`, `readTextFile` from `"herdr"`.
-2. **`init(_props, cx)`:** instantiates `this.meter = new Meter(checking() ? null : cx, { ui: { div, h_flex }, host: { exec, hc, readTextFile, home: home() }, agents, props })`
-   and guards the 30-second redraw timer with `if (!checking()) cx.timer.every(30000, (cx) => cx.notify())`;
-   skipping both while `herdr-app check` runs `init()` prevents background polling (exec, file reads)
+2. **`init(_props, cx)`:** reads `const settings = props()` once (the `sortMenu` early return tests
+   `settings?.sortMenu`) and `const isChecking = checking()`, instantiates
+   `this.meter = new Meter(isChecking ? null : cx, { ui: { div, h_flex }, host: { exec, hc, readTextFile, home: home() }, agents, props })`,
+   guards the 30-second redraw timer with `if (!isChecking) cx.timer.every(30000, (cx) => cx.notify())`,
+   and sets `this.tabNamer = !isChecking && settings?.tab_namer === true ? new TabNamer(cx) : null`;
+   skipping these while `herdr-app check` runs `init()` prevents background polling (exec, file reads)
    and avoids a stranded-timer warning when `check` tears down.
 3. **`render()` — `this.listed` & tags:** maps each address to its `AgentInfo` instead of its status
    (`kidStatus` checks `const kept = listed.get(k.address); if (kept) return kept.status;` so kept
@@ -247,6 +250,13 @@ The behavior hunks:
    `collapsed` is `sidebarPx < 160` (the `narrow()` test) so `layout()` is read once.
 9. **`migratePins(all, now)`:** retries a dropped legacy `terminal.pin` migration after a
    5-second interval (up to 3 attempts) instead of blocking further attempts after the first send.
+10. **`render()` — tab namer:** reads `const allPanes = panes()` and `const allSpaces = spaces()` once
+    (used by `leadPanes(allPanes)` and the `tabs` map) and builds
+    `const namingControl = this.tabNamer?.control(t, collapsed, allSpaces, allPanes, all)`. The
+    expanded header's `ag-sort` button is pulled into a `sortButton` local, and the header's right
+    child is `h_flex().items_center().gap(6).child(namingControl).child(sortButton)` when
+    `namingControl` is set (otherwise `sortButton`). When `collapsed && Boolean(namingControl)`, a
+    `h_flex().px(3).py(3).flex_none().child(namingControl)` row goes above the agent list.
 
 The type annotations for `checkJs`, spread through the file: the `@typedef` imports at the top,
 JSDoc `@param`/`@returns`/`@type` on functions, closures and fields, `this.hovered = null` in
