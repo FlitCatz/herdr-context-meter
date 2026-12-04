@@ -96,7 +96,10 @@ const sampleQuota = {
   schemaVersion: 5,
   generatedAt: "2026-11-12T01:30:00.000Z",
   providers: [
-    { provider: "claude", plan: "max", state: { status: "fresh" }, windows: [{ id: "five_hour", percentRemaining: 80 }] },
+    { provider: "claude", plan: "max", state: { status: "fresh" }, windows: [
+      { id: "five_hour", percentRemaining: 80 },
+      { id: "model:fable", percentRemaining: 77 },
+    ] },
     { provider: "agy", state: { status: "fresh" }, windows: [{ id: "gemini_5h", percentRemaining: 90 }] },
   ],
 };
@@ -249,5 +252,135 @@ test("a host spawn that throws releases the in-flight lock for the next round", 
   await h.advance(SOURCES.quota.intervalMs);
   assert.deepEqual(h.calls.map((c) => c.command), ["codex-multi-auth", "quota-axi"]);
 
+  copy.detach();
+});
+
+test("the Usage feed retries both reads after their first spawn bodies are dropped", async () => {
+  const h = makeHarness();
+  const feed = createFeed({ exec: h.exec, sources: SOURCES, initialRows: pendingRows, now: h.now });
+  const dropped = [];
+  const first = feed.attach({
+    ...h.scheduler,
+    spawn(fn) { dropped.push(fn); },
+  });
+  const initialRows = pendingRows();
+  assert.equal(dropped.length, 2);
+  assert.equal(h.calls.length, 0);
+  assert.deepEqual(feed.rows, initialRows);
+
+  // The view can reload while the module's shared feed is still alive.
+  await h.advance(50);
+  first.detach();
+  const replacement = feed.attach(h.scheduler);
+  await h.advance(119_949);
+  assert.equal(h.calls.length, 0);
+  await h.advance(1);
+  assert.deepEqual(h.calls.map((c) => c.command), ["quota-axi"]);
+  h.calls[0].resolve({ code: 0, stdout: JSON.stringify(sampleQuota) });
+  await h.flush();
+  assert.deepEqual(feed.rows.quota.map((row) => [row.name, (row.fiveHour ?? row.weekly)?.left]), [
+    ["Claude", 80], ["Fable", 77], ["Gemini", 90],
+  ]);
+  assert.deepEqual(feed.rows.codex, initialRows.codex);
+
+  await h.advance(120_000);
+  assert.equal(h.calls[1].command, "quota-axi");
+  h.calls[1].resolve({ code: 0, stdout: JSON.stringify(sampleQuota) });
+  await h.flush();
+  await h.advance(120_000);
+  assert.deepEqual(h.calls.slice(2).map((c) => c.command).sort(), ["codex-multi-auth", "quota-axi"]);
+  h.calls.find((c) => c.command === "codex-multi-auth").resolve({ code: 0, stdout: JSON.stringify(sampleCodex) });
+  await h.flush();
+  assert.equal(feed.rows.codex[0].fiveHour?.left, 90);
+
+  // A delayed delivery of either original callback cannot start a superseded read.
+  for (const start of dropped) void start();
+  await h.flush();
+  assert.equal(h.calls.length, 4);
+  replacement.detach();
+});
+
+test("the Usage feed retries both unsettled commands and ignores their late completions", async () => {
+  const h = makeHarness();
+  const feed = createFeed({ exec: h.exec, sources: SOURCES, initialRows: pendingRows, now: h.now });
+  const first = feed.attach(h.scheduler);
+  await h.flush();
+  assert.deepEqual(h.calls.map((c) => [c.command, c.timeout]), [
+    ["quota-axi", 30_000],
+    ["codex-multi-auth", 180_000],
+  ]);
+  const [oldQuota, oldCodex] = h.calls;
+  const initialRows = pendingRows();
+
+  await h.advance(50);
+  first.detach();
+  const replacement = feed.attach(h.scheduler);
+  await h.advance(119_949);
+  assert.equal(h.calls.length, 2);
+  assert.deepEqual(feed.rows, initialRows);
+  await h.advance(1);
+  assert.equal(h.calls.length, 3);
+  assert.equal(h.calls[2].command, "quota-axi");
+  oldQuota.resolve({ code: 0, stdout: JSON.stringify(sampleQuota) });
+  await h.flush();
+  assert.deepEqual(feed.rows, initialRows);
+  h.calls[2].resolve({ code: 0, stdout: JSON.stringify(sampleQuota) });
+  await h.flush();
+  assert.equal(feed.rows.quota[0].fiveHour?.left, 80);
+
+  await h.advance(120_000);
+  assert.equal(h.calls[3].command, "quota-axi");
+  h.calls[3].resolve({ code: 0, stdout: JSON.stringify(sampleQuota) });
+  await h.flush();
+  await h.advance(119_999);
+  assert.equal(h.calls.length, 4);
+  await h.advance(1);
+  const due = h.calls.slice(4);
+  assert.deepEqual(due.map((c) => [c.command, c.timeout]).sort(), [
+    ["codex-multi-auth", 180_000],
+    ["quota-axi", 30_000],
+  ]);
+  due.find((c) => c.command === "codex-multi-auth").resolve({ code: 0, stdout: JSON.stringify(sampleCodex) });
+  await h.flush();
+  assert.equal(feed.rows.codex[0].fiveHour?.left, 90);
+  oldCodex.reject(new Error("fictional late command failure"));
+  await h.flush();
+  assert.equal(feed.rows.codex[0].fiveHour?.left, 90);
+  replacement.detach();
+});
+
+test("a late-starting command gets its full timeout without a duplicate at the next tick", async () => {
+  const h = makeHarness();
+  const feed = createFeed({ exec: h.exec, sources: SOURCES, initialRows: pendingRows, now: h.now });
+  const queued = [];
+  const copy = feed.attach({
+    ...h.scheduler,
+    spawn(fn) {
+      if (queued.length < 2) queued.push(fn);
+      else return h.scheduler.spawn(fn);
+    },
+  });
+
+  await h.advance(100_000);
+  void queued[0]();
+  await h.advance(20_000);
+  assert.deepEqual(h.calls.map((c) => c.command), ["quota-axi"]);
+  await h.advance(9_999);
+  h.calls[0].resolve({ code: 0, stdout: JSON.stringify(sampleQuota) });
+  await h.flush();
+  assert.equal(feed.rows.quota[0].fiveHour?.left, 80);
+
+  await h.advance(80_001);
+  void queued[1]();
+  await h.advance(30_000);
+  assert.deepEqual(h.calls.map((c) => c.command), ["quota-axi", "codex-multi-auth", "quota-axi"]);
+  h.calls[2].resolve({ code: 0, stdout: JSON.stringify(sampleQuota) });
+  await h.flush();
+  await h.advance(120_000);
+  assert.deepEqual(h.calls.map((c) => c.command), ["quota-axi", "codex-multi-auth", "quota-axi", "quota-axi"]);
+  await h.advance(29_999);
+  h.calls[1].resolve({ code: 0, stdout: JSON.stringify(sampleCodex) });
+  await h.flush();
+  assert.equal(feed.rows.codex[0].fiveHour?.left, 90);
   copy.detach();
 });
