@@ -165,13 +165,13 @@ function tabNamerFixture() {
   let width = 268;
   let viewProps = {};
   let rows = [];
-  const view = (options = {}, { checking = false, px = 268, agents = [] } = {}) => {
+  const view = (options = {}, { checking = false, px = 268, agents = [], context = cx } = {}) => {
     viewProps = options;
     width = px;
     rows = agents;
     globalThis.__checking = checking;
     const agentsView = new Agents();
-    agentsView.init(options, cx);
+    agentsView.init(options, context);
     return agentsView;
   };
   globalThis.localStorage = { getItem: () => null, removeItem: () => {}, setItem: () => {} };
@@ -206,6 +206,132 @@ function tabNamerFixture() {
   };
 }
 
+test("only opted-in Usage views attach to one feed and hand it off on close", async (t) => {
+  t.after(() => { delete globalThis.__checking; delete globalThis.__herdrMock; });
+  const f = tabNamerFixture();
+  const now = Date.parse("2026-11-12T01:30:00Z");
+  t.mock.method(Date, "now", () => now);
+  const report = (data) => ({ code: 0, stdout: JSON.stringify(data) });
+  globalThis.__herdrMock.exec = async (...args) => {
+    f.commands.push(args);
+    if (args[0] === "quota-axi") return report({
+      generatedAt: new Date(now).toISOString(),
+      providers: [{ provider: "claude", state: { status: "fresh" }, windows: [
+        { id: "five_hour", percentRemaining: 22, resetsAt: new Date(now + 3600000).toISOString() },
+        { id: "model:fable", percentRemaining: 77 },
+      ] }],
+    });
+    assert.equal(args[0], "codex-multi-auth");
+    return report({ accounts: [
+      { index: 0, label: "Example (ex***@***.com)", current: true, quota: {
+        updatedAt: now - 46 * 60000,
+        primary: { usedPercent: 12, windowMinutes: 300, resetAtMs: now - 60000 },
+        secondary: { usedPercent: 95, windowMinutes: 10080, resetAtMs: now + 3600000 },
+      } },
+      { index: 1, enabled: false },
+    ] });
+  };
+  Object.assign(f.theme, { chrome: "chrome", dim: "dim", muted: "muted", accent: "accent", working: "working", blocked: "blocked" });
+
+  function context() {
+    const tasks = [];
+    const polls = [];
+    const watchers = [];
+    const timer = (kind) => (ms, fn, options) => {
+      const task = { kind, ms, fn, options, cancelled: false, cancel() { this.cancelled = true; } };
+      tasks.push(task);
+      return task;
+    };
+    const cx = {
+      timer: { every: timer("every"), after: timer("after") },
+      spawn(fn, options) {
+        if (options?.owner === null) polls.push(fn(cx));
+        else watchers.push(fn(cx));
+      },
+      notify() {},
+      tasks, polls, watchers,
+    };
+    return cx;
+  }
+
+  const options = { part: "usage", tab_namer: true };
+  const checkCx = context();
+  const checked = f.view(options, { checking: true, context: checkCx });
+  const checkedTree = checked.render(checkCx);
+  const [rows] = f.element(checkedTree, "usage-rows") ?? [];
+  assert.ok(rows);
+  assert.deepEqual(rows.kids.map((row) => row.props.id), ["usage-claude", "usage-fable", "usage-codex", "usage-gemini"]);
+  assert.equal(rows.kids[0].props.tooltip, "Claude: reading…");
+  assert.deepEqual([checkCx.tasks, checkCx.polls, checkCx.watchers, f.commands], [[], [], [], []]);
+  checked.close();
+
+  const firstCx = context();
+  const secondCx = context();
+  const first = f.view(options, { context: firstCx });
+  const second = f.view(options, { context: secondCx });
+  t.after(() => { first.close(); second.close(); });
+  await Promise.all(firstCx.polls);
+  assert.deepEqual(f.commands, [
+    ["quota-axi", ["--provider", "claude,agy", "--full", "--json", "--no-credential-refresh", "--max-age", "60s"], { timeout: 30000 }],
+    ["codex-multi-auth", ["limits", "--json", "--refresh"], { timeout: 180000 }],
+  ]);
+  assert.deepEqual(firstCx.tasks.map(({ ms, options }) => [ms, options]), [
+    [120000, { owner: null }], [360000, { owner: null }], [60000, { owner: null }],
+  ]);
+  assert.deepEqual([secondCx.tasks, secondCx.polls], [[], []]);
+  assert.deepEqual(f.renames, []);
+  assert.deepEqual(f.files, []);
+
+  const tree = second.render(secondCx);
+  assert.equal(f.element(tree, "ag-list"), null);
+  assert.equal(f.element(tree, "tab-namer"), null);
+  assert.equal(tree.props.bg, "chrome");
+  assert.equal(tree.props.border_t, 1);
+  assert.equal(tree.props.border_color, f.theme.border);
+  const [head] = f.element(tree, "usage-head");
+  assert.deepEqual([head.props.h, head.props.px, head.props.gap], [36, 14, 6]);
+  const [liveRows] = f.element(tree, "usage-rows");
+  assert.deepEqual(liveRows.kids.map((row) => row.props.id), [
+    "usage-claude", "usage-fable", "usage-codex:0", "usage-codex:1", "usage-gemini",
+  ]);
+  const [claude, fable, activeCodex, disabledCodex, gemini] = liveRows.kids;
+  const elementWithText = (row, label) => findEl(row, (el) => el.kids?.includes(label))?.[0];
+  assert.equal(elementWithText(claude, "22%").props.text_color, "working");
+  assert.equal(elementWithText(claude, "1h00m").props.text_color, "dim");
+  assert.ok(elementWithText(fable, "–"));
+  assert.ok(elementWithText(fable, "77%"));
+  assert.equal(elementWithText(activeCodex, "5%").props.text_color, "blocked");
+  assert.ok(elementWithText(activeCodex, "reset"));
+  assert.ok(findEl(activeCodex, (el) => el.props?.size === 5 && el.props?.bg === "accent"));
+  assert.match(activeCodex.props.tooltip, /^Example \(ex\*\*\*@\*\*\*\.com\), in use\./);
+  assert.match(disabledCodex.props.tooltip, /^Codex 2, disabled: unavailable/);
+  assert.ok(elementWithText(gemini, "unavailable"));
+
+  for (const width of [44, 259]) {
+    tree.props.on_size_change({ width, height: 226 }, secondCx);
+    const rail = second.render(secondCx);
+    assert.equal(f.element(rail, "usage-head"), null);
+    const [row] = f.element(rail, "usage-codex:0");
+    for (const text of ["C1", "5%", "46m"]) assert.ok(elementWithText(row, text));
+    assert.equal(row.props.min_h, 26);
+  }
+  tree.props.on_size_change({ width: 260, height: 226 }, secondCx);
+  assert.ok(f.element(second.render(secondCx), "usage-head"));
+
+  first.close();
+  await Promise.all(firstCx.watchers);
+  assert.ok(firstCx.tasks.every((task) => task.cancelled));
+  const [quotaWait, codexWait, redraw] = secondCx.tasks;
+  assert.equal(secondCx.tasks.length, 3);
+  assert.deepEqual([quotaWait.kind, codexWait.kind, redraw.kind, redraw.ms], ["after", "after", "every", 60000]);
+  assert.ok(quotaWait.ms > 0 && quotaWait.ms <= 120000);
+  assert.ok(codexWait.ms > 0 && codexWait.ms <= 360000);
+  assert.equal(f.commands.length, 2);
+  second.close();
+  await Promise.all(secondCx.watchers);
+  assert.ok(secondCx.tasks.every((task) => task.cancelled));
+});
+
 test("an opted-in Agents view starts exactly one namer before its first render at either width", (t) => {
   t.after(() => { delete globalThis.__checking; delete globalThis.__herdrMock; });
   for (const px of [268, 44]) {
@@ -227,6 +353,7 @@ test("the default layout, explicit opt-out, sort overlay and app check do not st
     [{ firstmate_home: "~/mate" }, {}, [5000, 30000]],
     [{ tab_namer: false, firstmate_home: "~/mate" }, {}, [5000, 30000]],
     [{ tab_namer: true, sortMenu: true, firstmate_home: "~/mate" }, {}, []],
+    [{ part: "usage", tab_namer: true, sortMenu: true }, {}, []],
     [{ tab_namer: true, firstmate_home: "~/mate" }, { checking: true }, []],
   ]) {
     const f = tabNamerFixture();

@@ -13,6 +13,8 @@ left, with the share in its tooltip. A sub-agent without a pane has no reading. 
 narrow sidebar rail, each agent row shows a thin 2 px bar under its index and status. The bottom
 status bar (`workspace-status`) is left unchanged.
 
+An optional Usage block shows remaining Claude, Fable, Codex and Gemini quotas.
+
 ```
 Needs you 1
   [M] ▣ fix-login                !
@@ -212,12 +214,55 @@ Requires Herdr 0.1.16 or later (`main.js` imports `checking` from `herdr`).
    Leave the `status` block as shipped (`workspace-status`).
 4. Check it: `herdr-app check ~/.config/herdr-app/mods/herdr-context-meter`.
 
+### Optional Usage block
+
+Set the Usage block's `content` to:
+
+```json
+{ "mod": "herdr-context-meter", "props": { "part": "usage" } }
+```
+
+To migrate from the standalone `herdr-token-viewer`, update the existing Usage block
+in place. Keep its position between the sidebar lists and footer, and preserve its
+size. Use one Usage block. The default part is Agents, with separate props and polling.
+
+Usage shows Claude, Fable, each Codex account, and Gemini in that order. Each quota
+window shows the share **left** and the time until it resets. Fable has only a
+weekly quota. The in-use Codex account has a dot, and disabled accounts use muted
+labels. Shares below 25% use the theme's working color and shares below 10% use
+its blocked color. Hover a row for the plan, reset times, reading age, any
+unavailable reason, and the Codex account's already-masked label.
+
+Readings show their age at 3 minutes for Claude, Fable and Gemini and 7 minutes
+for Codex, or `old` if their time is unknown. A window that resets after its
+reading shows `–` and `reset`. Below 260 px of block width the rail shows the
+tighter available share and the age when stale. When the rows exceed the block
+height, the list scrolls.
+
+Usage uses the same two programs as the standalone viewer. Install them on
+Herdr's `PATH` before enabling the block:
+
+| Rows | Program | Cadence |
+|---|---|---|
+| Claude, Fable, Gemini | `quota-axi --provider claude,agy --full --json --no-credential-refresh --max-age 60s` | Every 2 minutes. An expired sign-in must be renewed by its own CLI. |
+| Codex | `codex-multi-auth limits --json --refresh` | About every 6 minutes. The program can renew and save Codex login tokens during its live refresh. |
+
+The mod uses the masked Codex label from the program and ignores account data from
+`quota-axi`. With a program missing, its rows show `unavailable`. The sources
+refresh independently, and copies of the Usage view share one feed. The view
+updates ages and countdowns by the minute and releases the feed timers when the
+last copy closes.
+
 ### Re-syncing with Herdr updates
 
 Herdr overwrites its shipped `~/.config/herdr-app/mods/agents/main.js` on every app start, while
 cloned mods stay untouched. `mod.json` records `cloned_from` (`agents` `0.1.18`). To keep re-syncing
 simple, all meter polling/rendering lives in `meter.js` and space-tag/label helpers live in
 `tags.js`. `main.js` differs from the shipped `agents/main.js` in two kinds of change.
+
+Preserve the `UsagePart` import and the `part: "usage"` dispatch in `init()` and
+`render()`, after the sort popup check and before Agents starts. The view's
+`close()` delegates to `UsagePart` so it can detach from the shared feed.
 
 The behavior hunks:
 
@@ -318,9 +363,11 @@ Plain JavaScript with `checkJs`, no build step. `usage.js` (reading and wording 
 `rounds.js` (the no-stall round tickets), `tags.js` (space-tag badges and row labels), and
 `meter.js` (polling and row/rail drawing through injected UI/host) are tested. The cloned
 `agents` view in `main.js` mounts the optional `tab-namer.js` helper. Its naming rules are
-in `naming.js`, which can run outside Herdr.
+in `naming.js`, which can run outside Herdr. The optional Usage view lives in
+`usage-part.js`, with quota parsing and formatting in `quota-usage.js` and shared
+polling in `usage-feed.js`.
 
 ```sh
-npm test            # Offline Node tests for the context meter, Agents view, and tab naming
+npm test            # Offline Node tests for Agents, context, tab naming, and Usage
 npm run check       # herdr-app check (also writes gpui-kit.d.ts) and tsc
 ```
