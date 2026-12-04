@@ -289,6 +289,20 @@ test("the header and rail show a count of agent tabs across spaces and keep the 
   assert.ok(f.element(rail, "collapse"));
 });
 
+test("the tab namer is borderless in the expanded Agents header and folded rail", (t) => {
+  t.after(() => { delete globalThis.__checking; delete globalThis.__herdrMock; });
+  const f = tabNamerFixture();
+  const view = f.view({ tab_namer: true });
+  for (const px of [268, 44]) {
+    f.resize(px);
+    for (const enabled of [true, false]) {
+      f.saved.set("herdr-tab-namer.enabled", enabled);
+      const [control] = f.element(view.render(f.cx), "tab-namer");
+      assert.equal(control.props.border, undefined, `sidebar width ${px}, naming enabled: ${enabled}`);
+    }
+  }
+});
+
 test("left click refreshes or enables naming immediately and right click toggles it through restart", (t) => {
   t.after(() => { delete globalThis.__checking; delete globalThis.__herdrMock; });
   const f = tabNamerFixture();
@@ -308,7 +322,7 @@ test("left click refreshes or enables naming immediately and right click toggles
   assert.deepEqual(f.renames, Array(2).fill({ id: "tab1", name: "Review notes" }), "left click resends pending work");
   right();
   assert.equal(f.saved.get(enabled), false);
-  assert.equal(button().props.border_color, f.theme.blocked);
+  assert.equal(button().props.text_color, f.theme.blocked);
   assert.equal(button().kids[0].props.text_color, f.theme.blocked);
   assert.match(button().props.tooltip, /Tab namer is off/);
   f.terminal.name = "Outline";

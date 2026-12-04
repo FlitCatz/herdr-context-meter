@@ -176,8 +176,6 @@ export class TabNamer {
       .items_center()
       .justify_center()
       .rounded(5)
-      .border(1)
-      .border_color(on ? t.border : t.blocked)
       .bg(on ? t.raised : t.chrome)
       .text_size(rail ? 10 : 11)
       .text_color(on ? t.foreground : t.blocked)
