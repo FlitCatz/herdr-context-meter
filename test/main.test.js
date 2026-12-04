@@ -21,7 +21,7 @@ const EL_STUB = `function el(kind) {
   return api;
 }`;
 const HERDR_NAMES = ["exec", "hc", "home", "terminals", "panes", "focused", "spaces", "run", "theme", "shared",
-  "setShared", "setAgentOrder", "openOverlay", "closeOverlay", "props", "readTextFile", "window", "layout"];
+  "setShared", "setAgentOrder", "openOverlay", "closeOverlay", "props", "readTextFile", "window", "layout", "layoutOptions", "placement"];
 const STUBS = {
   "gpui-kit": `export class View {}; ${EL_STUB} export const div = () => el("div"); export const image = () => el("image"); export const svg = (path) => el("svg").path(path);`,
   "gpui-base": `${EL_STUB} ${["v_flex", "h_flex"].map((n) => `export const ${n} = () => el("${n}");`).join(" ")}`,
@@ -155,7 +155,7 @@ function tabNamerFixture() {
   const panes = [{ tab: tab.id, terminal: terminal.address, status: "working" }];
   const spaces = [{ tabs: [tab] }];
   const terminals = [terminal];
-  const theme = { done: "#589374", blocked: "#b3786b", foreground: "#ddd", dim: "#888" };
+  const theme = { border: "#333333", done: "#589374", blocked: "#b3786b", foreground: "#dddddd", dim: "#888888" };
   const cx = {
     timer: { every: (ms, fn) => timers.set(ms, [...(timers.get(ms) ?? []), fn]) },
     spawn: (fn) => jobs.push(fn),
@@ -303,6 +303,80 @@ test("the tab namer is borderless in the expanded Agents header and folded rail"
   }
 });
 
+test("the tab namer uses the neighboring control's unfilled style in both sidebar widths", (t) => {
+  t.after(() => { delete globalThis.__checking; delete globalThis.__herdrMock; });
+  const f = tabNamerFixture();
+  const view = f.view({ tab_namer: true });
+  const hover = (node) => {
+    const style = {};
+    node.props.hover({
+      bg: (value) => { style.bg = value; },
+      text_color: (value) => { style.text_color = value; },
+    });
+    return style;
+  };
+  for (const [px, neighborId] of [[268, "ag-sort"], [44, "collapse"]]) {
+    f.resize(px);
+    for (const enabled of [true, false]) {
+      f.saved.set("herdr-tab-namer.enabled", enabled);
+      const tree = view.render(f.cx);
+      const [control] = f.element(tree, "tab-namer");
+      const [neighbor] = f.element(tree, neighborId);
+      for (const property of ["bg", "border", "rounded", "text_size", "text_color", "h", "px"]) {
+        assert.equal(control.props[property], neighbor.props[property], `${neighborId} ${property}`);
+      }
+      assert.deepEqual(hover(control), hover(neighbor));
+      assert.equal(control.kids[0].props.size, 14);
+      assert.equal(control.kids[0].props.text_color, undefined, "the icon inherits the control tint");
+      assert.equal(control.props.opacity, enabled ? undefined : 0.65);
+    }
+  }
+});
+
+test("Agents keeps its own top border only when its mounted block has no adjacent layout divider", (t) => {
+  t.after(() => { delete globalThis.__checking; delete globalThis.__herdrMock; });
+  const f = tabNamerFixture();
+  const settings = { tab_namer: true };
+  const agentsBlock = { id: "tasks", type: "block", content: { mod: "herdr-context-meter", props: settings } };
+  const spacesBlock = { id: "spaces", type: "block", content: { mod: "spaces" } };
+  const sidebar = {
+    id: "sidebar", type: "column", divider: { width: 1, color: "border" }, children: [spacesBlock, agentsBlock],
+  };
+  const options = {
+    divider: { kind: "switch", set: { off: { sidebar: { divider: null } } } },
+    spaces: { kind: "switch", set: { off: { spaces: { hidden: true } } } },
+  };
+  const cases = [
+    ["visible predecessor", sidebar, undefined],
+    ["folded sidebar", { ...sidebar, size: { px: 44 } }, undefined],
+    ["first child", { ...sidebar, children: [agentsBlock, spacesBlock] }, 1],
+    ["only visible child", { ...sidebar, children: [{ ...spacesBlock, hidden: true }, agentsBlock] }, 1],
+    ["hidden intervening sibling", { ...sidebar, children: [spacesBlock, { id: "hidden", hidden: true }, agentsBlock] }, undefined],
+    ["other placement", { ...sidebar, children: [spacesBlock, { ...agentsBlock, content: { mod: "other" } }] }, 1],
+    ["side-by-side divider", { ...sidebar, type: "row" }, 1],
+    ["zero-width divider", { ...sidebar, divider: { ...sidebar.divider, width: 0 } }, 1],
+    ["transparent divider", { ...sidebar, divider: { ...sidebar.divider, color: "#33333300" } }, 1],
+    ["gap between children", { ...sidebar, gap: 6 }, 1],
+    ["padding above the mounted block", { ...sidebar, children: [spacesBlock, { ...agentsBlock, padding: [4, 0] }] }, 1],
+    ["hidden ancestor", { type: "row", children: [{ ...sidebar, hidden: true }] }, 1],
+    ["inactive stack branch", { type: "stack", active: "other", children: [sidebar, { ...spacesBlock, id: "other" }] }, 1],
+    ["active stack branch", { type: "stack", active: "sidebar", children: [sidebar, spacesBlock] }, undefined],
+    ["ambiguous mounted block", { type: "row", children: [sidebar, { ...agentsBlock, id: "other" }] }, 1],
+    ["option clears divider", { ...sidebar, options }, 1, { divider: false }],
+    ["option hides predecessor", { ...sidebar, options }, 1, { spaces: false }],
+    ["overlay has no layout divider", sidebar, 1, {}, { ...settings, overlay: "popup-1" }],
+  ];
+  for (const [label, tree, expected, optionValues = {}, props = settings] of cases) {
+    globalThis.__herdrMock.layout = () => tree;
+    globalThis.__herdrMock.layoutOptions = () => optionValues;
+    const view = f.view(props);
+    assert.equal(view.render(f.cx).props.border_t, expected, label);
+  }
+  globalThis.__herdrMock.layout = () => sidebar;
+  globalThis.__herdrMock.placement = () => ({ edge: "left" });
+  assert.equal(f.view(settings).render(f.cx).props.border_t, 1, "a floating copy keeps its line");
+});
+
 test("left click refreshes or enables naming immediately and right click toggles it through restart", (t) => {
   t.after(() => { delete globalThis.__checking; delete globalThis.__herdrMock; });
   const f = tabNamerFixture();
@@ -317,13 +391,12 @@ test("left click refreshes or enables naming immediately and right click toggles
     button().props.on_click(null, cx);
   };
   const right = () => button().props.on_mouse_down_right(null, cx);
-  assert.equal(button().kids[0].props.text_color, f.theme.done);
+  assert.equal(button().props.text_color, f.theme.dim);
   left();
   assert.deepEqual(f.renames, Array(2).fill({ id: "tab1", name: "Review notes" }), "left click resends pending work");
   right();
   assert.equal(f.saved.get(enabled), false);
-  assert.equal(button().props.text_color, f.theme.blocked);
-  assert.equal(button().kids[0].props.text_color, f.theme.blocked);
+  assert.equal(button().props.opacity, 0.65);
   assert.match(button().props.tooltip, /Tab namer is off/);
   f.terminal.name = "Outline";
   f.tick();

@@ -168,19 +168,15 @@ export class TabNamer {
       : `Tab namer is off: ${named} of ${total} agent tabs named. Click to turn it on, or right-click to turn it on for the next refresh.`;
     return (rail ? v_flex() : h_flex())
       .id("tab-namer")
-      .h(rail ? 32 : 22)
       .when(rail, (el) => el.w_full().min_w(0))
-      .px(4)
       .gap(rail ? 1 : 4)
       .flex_none()
       .items_center()
       .justify_center()
-      .rounded(5)
-      .bg(on ? t.raised : t.chrome)
-      .text_size(rail ? 10 : 11)
-      .text_color(on ? t.foreground : t.blocked)
-      .cursor_pointer()
-      .hover((s) => s.bg(t.hover))
+      .text_size(rail ? 13 : 11)
+      .text_color(t.dim)
+      .when(!on, (el) => el.opacity(0.65))
+      .hover((s) => s.text_color(t.foreground))
       .tooltip(tip)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_mouse_down("right", (_e, cx) => {
@@ -193,7 +189,7 @@ export class TabNamer {
         this.tick(cx, true);
         cx.notify();
       })
-      .child(svg("mods/herdr-context-meter/tab-namer.svg").size(12).flex_none().text_color(on ? t.done : t.blocked))
+      .child(svg("mods/herdr-context-meter/tab-namer.svg").size(14).flex_none())
       .child(div().max_w_full().truncate().child(`${named}/${total}`));
   }
 }

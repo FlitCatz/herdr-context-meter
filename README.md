@@ -259,7 +259,11 @@ The behavior hunks:
     expanded header's `ag-sort` button is pulled into a `sortButton` local, and the header's right
     child is `h_flex().items_center().gap(6).child(namingControl).child(sortButton)` when
     `namingControl` is set (otherwise `sortButton`). When `collapsed && Boolean(namingControl)`, a
-    `h_flex().px(3).py(3).flex_none().child(namingControl)` row goes above the agent list.
+    centered `h_flex().min_h(28).flex_none()` row with `namingControl` goes above the agent list.
+11. **`render()` — top separator:** reads the layout once for both the sidebar width and
+    `hasLayoutDividerAboveAgents` from `layout-divider.js`. Apply the root's top border only when
+    that helper finds no adjacent visible column divider for the mounted Agents block. Use
+    Herdr's selected layout options when available. Overlays and floating copies keep their border.
 
 The type annotations for `checkJs`, spread through the file: the `@typedef` imports at the top,
 JSDoc `@param`/`@returns`/`@type` on functions, closures and fields, `this.hovered = null` in
@@ -295,8 +299,8 @@ task label.
 
 Left-click to enable naming and refresh immediately, or to refresh when it is already on.
 Right-click toggles naming, with naming resuming at the next refresh when turned back on.
-The button uses the theme's done color when on and blocked color when off. Hover for the
-state, count, and actions.
+The control uses the same dim tint and foreground hover as its neighbors. It is quieter
+when naming is off. Hover for the state, count, and actions.
 
 Naming uses a Firstmate task title from the matching home's backlog first (or the task ID
 when the title is unavailable), then the terminal name, terminal title, or pane title for

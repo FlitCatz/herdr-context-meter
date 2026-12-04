@@ -3,6 +3,8 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, checking, exec, hc, home, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, readTextFile, window, layout } from "herdr";
+import * as herdr from "herdr";
+import { hasLayoutDividerAboveAgents } from "./layout-divider.js";
 import { Meter } from "./meter.js";
 import { TabNamer } from "./tab-namer.js";
 import { agentRowName, SPACE_TAG_FONT_SIZE, SPACE_TAG_GAP, SPACE_TAG_H, SPACE_TAG_RADIUS, SPACE_TAG_W, spaceColor, spaceTagText } from "./tags.js";
@@ -343,8 +345,10 @@ export default class Agents extends View {
   /** @param {Context} _cx */
   render(_cx) {
     const t = /** @type {Record<string, Color>} */ (theme());
-    if (props()?.sortMenu) return this.sortMenu(t);
-    const sidebarPx = find(layout(), "sidebar")?.size?.px ?? Infinity;
+    const settings = props();
+    if (settings?.sortMenu) return this.sortMenu(t);
+    const root = layout();
+    const sidebarPx = find(root, "sidebar")?.size?.px ?? Infinity;
     const collapsed = sidebarPx < 160;
     const sort = sortOf();
     let list = agents();
@@ -605,12 +609,14 @@ export default class Agents extends View {
     const rows = collapsed
       ? list.flatMap(withKids)
       : groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : g.members.flatMap(withKids))]);
+    const layoutDivider = !settings?.overlay && !herdr.placement?.() &&
+      hasLayoutDividerAboveAgents(root, herdr.layoutOptions?.() ?? {}, settings, t);
 
     return v_flex()
       .size_full()
       .min_h(0)
       .bg(t.chrome)
-      .border_t(1)
+      .when(!layoutDivider, (el) => el.border_t(1))
       .border_color(t.border)
       .text_size(13)
       .when(!collapsed, (el) => {
@@ -638,7 +644,7 @@ export default class Agents extends View {
         );
       })
       .when(collapsed && Boolean(namingControl), (el) =>
-        el.child(h_flex().px(3).py(3).flex_none().child(namingControl)),
+        el.child(h_flex().min_h(28).items_center().justify_center().flex_none().child(namingControl)),
       )
       .when(list.length === 0 && !collapsed, (el) =>
         el.child(div().px(12).text_size(12).text_color(t.dim).child("No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not.")),
