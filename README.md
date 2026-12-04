@@ -262,8 +262,10 @@ The behavior hunks:
     centered `h_flex().min_h(28).flex_none()` row with `namingControl` goes above the agent list.
 11. **`render()` — top separator:** reads the layout once for both the sidebar width and
     `hasLayoutDividerAboveAgents` from `layout-divider.js`. Apply the root's top border only when
-    that helper finds no adjacent visible column divider for the mounted Agents block. Use
-    Herdr's selected layout options when available. Overlays and floating copies keep their border.
+    that helper finds no adjacent visible column divider for the mounted Agents block. Suppress it
+    only when `herdr.placement?.()` returns `null` (a layout block) and `herdr.layoutOptions?.()`
+    returns an options object; overlays, floating copies, and Herdr builds without either API keep
+    their border.
 
 The type annotations for `checkJs`, spread through the file: the `@typedef` imports at the top,
 JSDoc `@param`/`@returns`/`@type` on functions, closures and fields, `this.hovered = null` in

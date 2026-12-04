@@ -366,6 +366,7 @@ test("Agents keeps its own top border only when its mounted block has no adjacen
     ["option hides predecessor", { ...sidebar, options }, 1, { spaces: false }],
     ["overlay has no layout divider", sidebar, 1, {}, { ...settings, overlay: "popup-1" }],
   ];
+  globalThis.__herdrMock.placement = () => null;
   for (const [label, tree, expected, optionValues = {}, props = settings] of cases) {
     globalThis.__herdrMock.layout = () => tree;
     globalThis.__herdrMock.layoutOptions = () => optionValues;
@@ -373,6 +374,13 @@ test("Agents keeps its own top border only when its mounted block has no adjacen
     assert.equal(view.render(f.cx).props.border_t, expected, label);
   }
   globalThis.__herdrMock.layout = () => sidebar;
+  for (const [label, optionValues] of [["options unavailable", undefined], ["options null", null], ["options invalid", ["divider"]]]) {
+    globalThis.__herdrMock.layoutOptions = () => optionValues;
+    assert.equal(f.view(settings).render(f.cx).props.border_t, 1, label);
+  }
+  globalThis.__herdrMock.layoutOptions = () => ({});
+  globalThis.__herdrMock.placement = () => undefined;
+  assert.equal(f.view(settings).render(f.cx).props.border_t, 1, "a Herdr without placement() keeps its line");
   globalThis.__herdrMock.placement = () => ({ edge: "left" });
   assert.equal(f.view(settings).render(f.cx).props.border_t, 1, "a floating copy keeps its line");
 });

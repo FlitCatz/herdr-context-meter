@@ -16,15 +16,16 @@ function propsKey(props) {
 
 /**
  * Herdr exposes the saved layout and selected options separately. Resolve the fields
- * that affect adjacency before walking the shown branches of the layout.
+ * that affect adjacency before walking the shown branches of the layout. Without a
+ * resolved options snapshot the divider cannot be confirmed, so report none.
  * @param {unknown} layout
- * @param {Record<string, boolean | string>} selected
+ * @param {Record<string, boolean | string> | undefined} selected
  * @param {Record<string, unknown>} settings
  * @param {Record<string, string>} theme
  */
 export function hasLayoutDividerAboveAgents(layout, selected, settings, theme) {
   const root = /** @type {LayoutNode | undefined} */ (layout);
-  if (!root) return false;
+  if (!root || !selected || typeof selected !== "object" || Array.isArray(selected)) return false;
   const patches = Object.entries(root.options ?? {}).flatMap(([key, option]) => {
     const value = selected[key];
     if (value === undefined) return [];

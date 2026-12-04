@@ -609,8 +609,8 @@ export default class Agents extends View {
     const rows = collapsed
       ? list.flatMap(withKids)
       : groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : g.members.flatMap(withKids))]);
-    const layoutDivider = !settings?.overlay && !herdr.placement?.() &&
-      hasLayoutDividerAboveAgents(root, herdr.layoutOptions?.() ?? {}, settings, t);
+    const layoutDivider = !settings?.overlay && herdr.placement?.() === null &&
+      hasLayoutDividerAboveAgents(root, herdr.layoutOptions?.(), settings, t);
 
     return v_flex()
       .size_full()
