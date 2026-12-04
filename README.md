@@ -221,7 +221,7 @@ simple, all meter polling/rendering lives in `meter.js` and space-tag/label help
 
 The behavior hunks:
 
-1. **Imports:** `import { Meter } from "./meter.js";`, `import { TabNamer } from "./tab-namer.js";` and `import { agentRowName, SPACE_TAG_FONT_SIZE, SPACE_TAG_GAP, SPACE_TAG_H, SPACE_TAG_RADIUS, SPACE_TAG_W, spaceColor, spaceTagText } from "./tags.js";`,
+1. **Imports:** `import * as herdr from "herdr";`, `import { hasLayoutDividerAboveAgents } from "./layout-divider.js";`, `import { Meter } from "./meter.js";`, `import { TabNamer } from "./tab-namer.js";` and `import { agentRowName, SPACE_TAG_FONT_SIZE, SPACE_TAG_GAP, SPACE_TAG_H, SPACE_TAG_RADIUS, SPACE_TAG_W, spaceColor, spaceTagText } from "./tags.js";`,
    plus `checking`, `exec`, `hc`, `home`, `readTextFile` from `"herdr"`.
 2. **`init(_props, cx)`:** reads `const settings = props()` once (the `sortMenu` early return tests
    `settings?.sortMenu`) and `const isChecking = checking()`, instantiates
