@@ -8,7 +8,7 @@
 /** @typedef {{ tabs?: Tab[] }} Space */
 /** @typedef {{ project: string, title: string }} Task */
 /** @typedef {Map<string, Task>} Tasks */
-/** @typedef {Map<string, Tasks | null>} TasksByHome */
+/** @typedef {Map<string, Tasks>} TasksByHome */
 /** @typedef {Tab & { pane: Pane, terminal: Terminal | null }} AgentTab */
 /** @typedef {{ name: string, at: number, prev?: string, alts?: string[] }} Sent */
 /** @typedef {string | { name: string, prev: string }} Owned */
@@ -299,12 +299,9 @@ export function machineOf(id) {
  * the mod's names looking like a person's for good. `force` (a click)
  * sends a wanted rename again even while the same one is still pending.
  * @param {AgentTab[]} tabs
- * @param {{ owned?: Record<string, Owned>, pending?: Record<string, Sent>, tasks?: Tasks, homeId?: string | null, tasksByHome?: TasksByHome, now?: number, tabIds?: Set<string> | null, force?: boolean }} state
+ * @param {{ owned?: Record<string, Owned>, pending?: Record<string, Sent>, tasksByHome?: TasksByHome, now?: number, tabIds?: Set<string> | null, force?: boolean }} state
  */
-export function reconcile(tabs, {
-  owned = {}, pending = {}, tasks = new Map(), homeId = null,
-  tasksByHome = homeId ? new Map([[homeId, tasks]]) : new Map(), now = 0, tabIds = null, force = false,
-}) {
+export function reconcile(tabs, { owned = {}, pending = {}, tasksByHome = new Map(), now = 0, tabIds = null, force = false }) {
   /** @type {Record<string, { name: string, prev?: string }>} */
   const nextOwned = {};
   /** @type {Record<string, Sent>} */

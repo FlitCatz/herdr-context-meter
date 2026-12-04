@@ -359,10 +359,9 @@ To use two Firstmate homes in one Agents sidebar, set their paths in the Agents 
 }
 ```
 
-You can keep `firstmate_home` and add paths with `firstmate_homes`. A `home` prop supplies the
-single path when `firstmate_home` is unset. The namer reads each home's backlog independently
-and uses the terminal's `firstmate.home` label to choose the title, including when two homes share
-a task ID. An unnamed Firstmate tab gets its task ID if its home or title is unavailable. Other
+You can keep `firstmate_home` and add paths with `firstmate_homes`. The namer reads each home's
+backlog independently and uses the terminal's `firstmate.home` label to choose the title,
+including when two homes share a task ID. An unnamed Firstmate tab gets its task ID if its home or title is unavailable. Other
 agent tabs use the terminal name, terminal title, or pane title. The namer preserves manual names
 and remembers its own names across restarts.
 When migrating from the standalone tab namer, keep the same `firstmate_home` value and remove

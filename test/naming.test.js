@@ -188,7 +188,7 @@ test("reconcile names unnamed agent tabs and never touches a person's name", () 
   const { spaces, panes, terminals } = world();
   const tasks = parseBacklog(backlog);
   const tabs = agentTabs(spaces, panes, terminals);
-  const out = reconcile(tabs, { tasks, homeId: "home-a", now: 1000 });
+  const out = reconcile(tabs, { tasksByHome: new Map([["home-a", tasks]]), now: 1000 });
   assert.deepEqual(out.renames, [
     { id: "a", name: firstmateName("fm-tab-namer", tasks) },
     { id: "d", name: "Tidy the notes · weekly" },
@@ -201,15 +201,15 @@ test("reconcile waits for a sent rename, then owns it once it shows", () => {
   const tasks = parseBacklog(backlog);
   const tab = (name, named) => ({ id: "a", name, named, terminal: { labels: { "firstmate.task": "fm-tab-namer", "firstmate.home": "home-a" } }, pane: {} });
   const want = firstmateName("fm-tab-namer", tasks);
-  const first = reconcile([tab("1", false)], { tasks, homeId: "home-a", now: 0 });
+  const first = reconcile([tab("1", false)], { tasksByHome: new Map([["home-a", tasks]]), now: 0 });
   assert.equal(first.renames.length, 1);
-  const waiting = reconcile([tab("1", false)], { tasks, homeId: "home-a", now: 1000, pending: first.pending });
+  const waiting = reconcile([tab("1", false)], { tasksByHome: new Map([["home-a", tasks]]), now: 1000, pending: first.pending });
   assert.equal(waiting.renames.length, 0);
-  const landed = reconcile([tab(want, true)], { tasks, homeId: "home-a", now: 2000, pending: waiting.pending });
+  const landed = reconcile([tab(want, true)], { tasksByHome: new Map([["home-a", tasks]]), now: 2000, pending: waiting.pending });
   assert.deepEqual(landed.owned, { a: want });
   assert.deepEqual(landed.pending, {});
   assert.equal(landed.renames.length, 0);
-  const lost = reconcile([tab("1", false)], { tasks, homeId: "home-a", now: PENDING_MS + 1, pending: first.pending });
+  const lost = reconcile([tab("1", false)], { tasksByHome: new Map([["home-a", tasks]]), now: PENDING_MS + 1, pending: first.pending });
   assert.equal(lost.renames.length, 1, "a rename that never showed is sent again");
 });
 
@@ -219,7 +219,7 @@ test("a click keeps a landed rename owned and resends one still pending", () => 
   const clicked = reconcile([tab("new-task", true)], { pending: sent.pending, now: 2000, force: true });
   assert.deepEqual(clicked.owned, { a: "new-task" }, "a rename that landed is still this mod's own");
   const tasks = new Map([["new-task", { project: "app", title: "New task" }]]);
-  const later = reconcile([tab("new-task", true)], { owned: clicked.owned, pending: clicked.pending, tasks, homeId: "home-a", now: 6000 });
+  const later = reconcile([tab("new-task", true)], { owned: clicked.owned, pending: clicked.pending, tasksByHome: new Map([["home-a", tasks]]), now: 6000 });
   assert.deepEqual(later.renames, [{ id: "a", name: "app · New task" }], "the id still gives way once the title is known");
   const resent = reconcile([tab("1", false)], { pending: sent.pending, now: 2000, force: true });
   assert.deepEqual(resent.renames, [{ id: "a", name: "new-task" }], "a click resends a rename that hasn't shown yet");
@@ -231,10 +231,10 @@ test("a rename is owned as it is sent, so a restart before the next tick keeps i
   const sent = reconcile([tab("1", false)], { now: 0 });
   assert.deepEqual(sent.owned, { a: "new-task" });
   const tasks = new Map([["new-task", { project: "app", title: "New task" }]]);
-  const restarted = reconcile([tab("new-task", true)], { owned: sent.owned, tasks, homeId: "home-a", now: 4000 });
+  const restarted = reconcile([tab("new-task", true)], { owned: sent.owned, tasksByHome: new Map([["home-a", tasks]]), now: 4000 });
   assert.deepEqual(restarted.renames, [{ id: "a", name: "app · New task" }], "the id still gives way after a restart");
   assert.deepEqual(restarted.owned, { a: { name: "app · New task", prev: "new-task" } });
-  const person = reconcile([tab("Mine", true)], { owned: sent.owned, tasks, homeId: "home-a", now: 4000 });
+  const person = reconcile([tab("Mine", true)], { owned: sent.owned, tasksByHome: new Map([["home-a", tasks]]), now: 4000 });
   assert.deepEqual(person.renames, [], "a name other than the one sent is a person's");
   assert.deepEqual(person.owned, {});
 });
@@ -296,7 +296,7 @@ test("a task the home doesn't know is named by its id, but never over a better n
   assert.deepEqual(kept.renames, [], "an unreadable backlog keeps the name");
   assert.deepEqual(kept.owned, { a: "app · New task" });
   const tasks = new Map([["new-task", { project: "app", title: "New task" }]]);
-  const upgraded = reconcile([tab("new-task", true)], { owned: { a: "new-task" }, tasks, homeId: "home-a", now: 0 });
+  const upgraded = reconcile([tab("new-task", true)], { owned: { a: "new-task" }, tasksByHome: new Map([["home-a", tasks]]), now: 0 });
   assert.deepEqual(upgraded.renames, [{ id: "a", name: "app · New task" }], "the id gives way once the title is known");
 });
 
@@ -362,12 +362,12 @@ test("a bare id that shows after the backlog title was sent stays the mod's", ()
   const sentId = reconcile([tab("1", false)], { now: 0 });
   assert.deepEqual(sentId.renames, [{ id: "a", name: "new-task" }]);
   const tasks = new Map([["new-task", { project: "app", title: "New task" }]]);
-  const sentTitle = reconcile([tab("1", false)], { owned: sentId.owned, pending: sentId.pending, tasks, homeId: "home-a", now: 10 });
+  const sentTitle = reconcile([tab("1", false)], { owned: sentId.owned, pending: sentId.pending, tasksByHome: new Map([["home-a", tasks]]), now: 10 });
   assert.deepEqual(sentTitle.renames, [{ id: "a", name: "app · New task" }]);
-  const showsId = reconcile([tab("new-task", true)], { owned: sentTitle.owned, pending: sentTitle.pending, tasks, homeId: "home-a", now: 1000 });
+  const showsId = reconcile([tab("new-task", true)], { owned: sentTitle.owned, pending: sentTitle.pending, tasksByHome: new Map([["home-a", tasks]]), now: 1000 });
   assert.deepEqual(showsId.renames, [], "the title is still on its way");
   assert.deepEqual(showsId.owned, { a: "app · New task" });
-  const landed = reconcile([tab("app · New task", true)], { owned: showsId.owned, pending: showsId.pending, tasks, homeId: "home-a", now: 2000 });
+  const landed = reconcile([tab("app · New task", true)], { owned: showsId.owned, pending: showsId.pending, tasksByHome: new Map([["home-a", tasks]]), now: 2000 });
   assert.deepEqual(landed.owned, { a: "app · New task" });
   assert.deepEqual(landed.pending, {});
 });
@@ -383,46 +383,41 @@ test("reconcile applies a home's backlog title only when firstmate.home matches"
     pane: {},
   });
 
-  const outA = reconcile([tab("1", false, "home-a")], { tasks: tasksA, homeId: "home-a", now: 0 });
+  const outA = reconcile([tab("1", false, "home-a")], { tasksByHome: new Map([["home-a", tasksA]]), now: 0 });
   assert.deepEqual(outA.renames, [{ id: "a", name: "Repo A · Draft" }]);
   const outB = reconcile([tab("Repo A · Draft", true, "home-a")], {
     owned: outA.owned,
-    tasks: tasksB,
-    homeId: "home-b",
+    tasksByHome: new Map([["home-b", tasksB]]),
     now: 1000,
   });
   assert.deepEqual(outB.renames, [], "a mismatched home never overwrites the other home's name");
   const outA2 = reconcile([tab("Repo A · Draft", true, "home-a")], {
     owned: outB.owned,
-    tasks: tasksA,
-    homeId: "home-a",
+    tasksByHome: new Map([["home-a", tasksA]]),
     now: 2000,
   });
   assert.deepEqual(outA2.renames, []);
 
-  const bFirst = reconcile([tab("1", false, "home-a")], { tasks: tasksB, homeId: "home-b", now: 0 });
+  const bFirst = reconcile([tab("1", false, "home-a")], { tasksByHome: new Map([["home-b", tasksB]]), now: 0 });
   assert.deepEqual(bFirst.renames, [{ id: "a", name: "shared" }], "an unnamed tab from another home falls back to the bare task id");
   const aUpgrades = reconcile([tab("shared", true, "home-a")], {
     owned: bFirst.owned,
-    tasks: tasksA,
-    homeId: "home-a",
+    tasksByHome: new Map([["home-a", tasksA]]),
     now: 1000,
   });
   assert.deepEqual(aUpgrades.renames, [{ id: "a", name: "Repo A · Draft" }]);
 
-  const unverifiedNew = reconcile([tab("1", false, undefined)], { tasks: tasksA, homeId: "home-a", now: 0 });
+  const unverifiedNew = reconcile([tab("1", false, undefined)], { tasksByHome: new Map([["home-a", tasksA]]), now: 0 });
   assert.deepEqual(unverifiedNew.renames, [{ id: "a", name: "shared" }], "missing firstmate.home falls back to the bare id on a new tab");
   const unverifiedNamed = reconcile([tab("shared", true, undefined)], {
     owned: unverifiedNew.owned,
-    tasks: tasksA,
-    homeId: "home-a",
+    tasksByHome: new Map([["home-a", tasksA]]),
     now: 1000,
   });
   assert.deepEqual(unverifiedNamed.renames, [], "missing firstmate.home preserves the current name");
   const noHomeId = reconcile([tab("shared", true, "home-a")], {
     owned: { a: "shared" },
-    tasks: tasksA,
-    homeId: null,
+    tasksByHome: new Map(),
     now: 1000,
   });
   assert.deepEqual(noHomeId.renames, [], "missing homeId preserves the current name");

@@ -609,12 +609,12 @@ test("the mounted namer uses the task's home tag when two backlogs share a task 
   assert.deepEqual(f.renames.filter(({ id }) => id === "unknown"), [{ id: "unknown", name: "shared" }]);
 });
 
-test("the mounted namer resolves a layout configured with props.home alone", async (t) => {
+test("the mounted namer keeps titles when two configured paths spell the same home", async (t) => {
   t.after(() => { delete globalThis.__checking; delete globalThis.__herdrMock; });
   const f = tabNamerFixture();
   f.terminal.labels = { "firstmate.task": "fm-example", "firstmate.home": "2ndmate-demo-e2b8fd74" };
 
-  f.view({ tab_namer: true, home: "~/mate" });
+  f.view({ tab_namer: true, firstmate_home: "~/mate", firstmate_homes: ["/example/mate-link"] });
   await Promise.all(f.jobs.slice(1).map((job) => job(f.cx)));
   assert.deepEqual(f.renames.at(-1), { id: "tab1", name: "notebook · Prepare demo" });
 });

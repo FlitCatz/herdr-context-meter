@@ -31,8 +31,7 @@ function homePath(value) {
 function firstmateHomes() {
   const settings = props();
   const homes = Array.isArray(settings?.firstmate_homes) ? settings.firstmate_homes : [];
-  const singleHome = homePath(settings?.firstmate_home) ?? homePath(settings?.home);
-  return new Set([singleHome, ...homes.map(homePath)].filter((path) => path !== null));
+  return new Set([homePath(settings?.firstmate_home), ...homes.map(homePath)].filter((path) => path !== null));
 }
 
 /**
@@ -143,11 +142,10 @@ export class TabNamer {
   apply(tabs, force) {
     const owned = /** @type {Record<string, import("./naming.js").Owned>} */ (shared(OWNED) ?? {});
     const tabIds = new Set(spaces().flatMap((s) => s.tabs.map((t) => t.id)));
-    /** @type {Map<string, Tasks | null>} */
+    /** @type {import("./naming.js").TasksByHome} */
     const tasksByHome = new Map();
-    // A tag shared by two backlogs cannot establish which one owns a terminal.
     for (const { id, tasks } of this.backlogs.values()) {
-      if (id) tasksByHome.set(id, tasksByHome.has(id) ? null : tasks);
+      if (id && !tasksByHome.has(id)) tasksByHome.set(id, tasks);
     }
     const next = reconcile(tabs, {
       owned,
