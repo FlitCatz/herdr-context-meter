@@ -23,6 +23,7 @@
  */
 
 const MINUTE_MS = 60000;
+const RETRY_GRACE_MS = 60000;
 
 /**
  * Create one shared feed for a map of usage sources.
@@ -37,8 +38,8 @@ const MINUTE_MS = 60000;
  */
 export function createFeed({ exec, sources, initialRows, now = Date.now, minuteMs = MINUTE_MS }) {
   const rows = initialRows();
-  /** @type {Set<keyof S>} */
-  const inFlight = new Set();
+  /** @type {Map<keyof S, { expiresAt: number }>} */
+  const inFlight = new Map();
   /** @type {Map<keyof S, number>} */
   const lastStartedAt = new Map();
   /** @type {Set<TimerTask>} */
@@ -68,15 +69,24 @@ export function createFeed({ exec, sources, initialRows, now = Date.now, minuteM
    * @param {Scheduler["spawn"]} spawn
    */
   function refresh(key, spawn) {
-    if (inFlight.has(key)) return;
-    inFlight.add(key);
-    lastStartedAt.set(key, now());
+    const queuedAt = now();
+    const current = inFlight.get(key);
+    if (current && queuedAt < current.expiresAt) return;
     const source = sources[key];
+    // Allow time for the host's command timeout to settle before retrying a lost read.
+    const retryAfterMs = source.timeoutMs + RETRY_GRACE_MS;
+    const attempt = { expiresAt: queuedAt + retryAfterMs };
+    inFlight.set(key, attempt);
+    lastStartedAt.set(key, queuedAt);
     try {
       spawn(async () => {
+        if (inFlight.get(key) !== attempt) return;
+        // Queue delay must not take time away from a command that actually starts.
+        attempt.expiresAt = now() + retryAfterMs;
         /** @type {Ran} */
         let ran = null;
         try { ran = await exec(source.command, source.args, { timeout: source.timeoutMs }); } catch { /* stays null */ }
+        if (inFlight.get(key) !== attempt) return;
         rows[key] = source.rows(ran);
         inFlight.delete(key);
         notifyAll();
